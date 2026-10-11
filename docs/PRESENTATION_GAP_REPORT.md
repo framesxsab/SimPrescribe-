@@ -4,7 +4,7 @@
 
 **Presentation judgment: DEMO READY WITH DOCUMENTED LIMITATIONS.** Two real-browser rehearsals completed patient registration through real OCR, review, confirmation, pharmacy quote, acceptance, pickup fulfillment, and history. Plan around the measured OCR delay and preflight the existing web assets; keep the local screenshot backup ready.
 
-**MVP judgment: MVP REQUIREMENTS SATISFIED**, for the agreed local software workflow in `PRD.md`. This does not mean every extraction is accurate, every deployment mode was rehearsed, or a real pharmacy operation is validated. Limited and unverified capabilities are listed separately below.
+**MVP judgment: MVP REQUIREMENTS PARTIALLY SATISFIED.** The agreed patient-to-pharmacy transaction workflow is verified, but follow-up review reproduced an in-scope medicine-reference defect: a 650 mg extraction receives a 500 mg dataset composition and insight without a medicine-level review flag. The controlled 500 mg presentation still works; that success does not establish complete medicine-summary fidelity.
 
 **NOT CLINICALLY VALIDATED / NOT APPROVED FOR REAL-WORLD PATIENT DEPLOYMENT.** No independent evidence changing that judgment was supplied or created.
 
@@ -14,6 +14,7 @@ Evidence directory: `tmp/presentation-demo-49uoev_n/evidence-final/` (ignored, l
 
 - `results.json`: both full rehearsals, actual OCR text/lines/confidence/provider, timings, stock before/after, final orders and timelines, 12 desktop/mobile reflow observations, and browser errors (none).
 - `negative-results.json`: controlled failure checks, administrator approval, local-delivery order/timeline, optional-details timings, unreadable retry and staff correction evidence.
+- `reference-strength-reproduction.json`: fresh Python 3.11.15 fallback reproduction using synthetic OCR text, not a real OCR/browser rehearsal; dosage 650 mg, composition Paracetamol (500mg), medicine review flag false, global human review true.
 - `server.log`, `negative-server.log`, `finish-server.log`: actual localhost Uvicorn requests; no response was fabricated.
 - `A-*` and `B-*` PNGs: actual rendered application states. `BACKUP.html` displays eight selected captures locally.
 - `A-report.pdf`, `B-report.pdf`: successful PDF response bodies. PDF export passed HTTP/content checks; this run did not review printed PDF layout.
@@ -37,7 +38,8 @@ Classifications apply to the evidence actually gathered in this run. A test of a
 | Processing progress, refresh/back/forward, no duplicate analysis | COMPLETE AND VERIFIED | Persisted processing/review states; A/B each retained one analysis for one valid upload. |
 | Patient corrections, saved draft, confirmation | COMPLETE AND VERIFIED | Changed existing name/timing against source, saved/refreshed, confirmed; original OCR medications retained separately. |
 | Details, protected original, prescription history, PDF response | COMPLETE AND VERIFIED | Owner source bytes matched fixture; confirmed details and revisits passed; PDFs returned 200 and `%PDF` bodies. |
-| Medicine composition/reference infrastructure | COMPLETE AND VERIFIED | Current required index, composition display, optional-details HTTP 200 cold/warm, optional-index tests in the full suite. Specific no-match limitations are below. |
+| Medicine reference loading infrastructure | COMPLETE AND VERIFIED | Current required index and optional-details HTTP 200 cold/warm; this proves loading, not reference-strength fidelity. |
+| Strength-consistent composition and medicine insight | BROKEN | Fresh fallback output for `Paracetamol 650 tab od 5 days` displays Paracetamol (500mg) and a 500mg insight with medicine `requires_review=false`. Global human review remains true. |
 | Approved pharmacies and PIN coverage | COMPLETE AND VERIFIED | Seed pharmacy matched `400001`; outside-PIN discovery empty; pending pharmacy excluded and login rejected. |
 | Exact-name inventory, quantities and prices | COMPLETE AND VERIFIED | Paracetamol 500 inventory persisted; 20 starting units, manual quote quantity 2 at 2500 paise. |
 | Quote request and selected pharmacist source access | COMPLETE AND VERIFIED | Browser request and pharmacist queue; source 403 before request and 200 after selection. |
@@ -52,17 +54,19 @@ Classifications apply to the evidence actually gathered in this run. A test of a
 | Clinical accuracy, real dispensing, licence/onboarding and operational compliance | NOT CLINICALLY / OPERATIONALLY VALIDATED | Only synthetic sources and actors were used; independent evidence is required. |
 | Payments, GPS, real logistics, diagnosis/prescribing, automatic substitution, external notifications/password reset | DEFERRED BY DESIGN | Explicitly outside the agreed MVP; absence is not a software defect. |
 
-No reproducible product requirement was classified **BROKEN** in this run. No agreed essential MVP step was found **PARTIALLY IMPLEMENTED**. That conclusion is limited to the software promise and checks above; it does not erase the capability limits below.
+The transactional workflow passed, but the follow-up strength/reference counterexample is a reproducible software defect. It is separate from external clinical validation and from deliberately deferred features; the complete MVP judgment is therefore partial.
 
 ## A. Demo blockers
 
-**P0: None observed after the two complete rehearsals and controlled checks.** No product code fix was necessary. No native Paddle crash occurred in these runs. This does not resolve the previously reported historical native crash cause.
+**P0: None observed after the two complete rehearsals and controlled checks.** No product code fix was necessary for the controlled presentation flow. The P1 reference-strength defect remains unresolved. No native Paddle crash occurred in these runs. This does not resolve the previously reported historical native crash cause.
 
 Conditional presentation risk: existing Tailwind/font network assets must load. A screenshot capture previously waited on a font; final evidence captured the actual rendered page without waiting for font downloads. The offline screenshot backup avoids this dependency. A fully offline live application was not established.
 
 ## B. MVP requirement gaps
 
-No confirmed essential local-workflow gap remains from this rehearsal. Expected patient registration -> real OCR -> review -> confirmation -> approved pharmacy -> quote -> acceptance -> fulfillment -> history all worked. Supplemental administrator, delivery and staff-review behavior also ran.
+Patient registration -> real OCR -> review -> confirmation -> approved pharmacy -> quote -> acceptance -> fulfillment -> history all worked. Supplemental administrator, delivery and staff-review behavior also ran. Accurate medicine-reference summaries remain incomplete: the synthetic 650 mg case displays a conflicting 500 mg dataset composition as a statement about what the medicine contains.
+
+Expected behavior is strength-consistent reference information or an explicit unresolved-conflict state. Actual behavior preserves extracted dosage 650 mg but presents `Paracetamol (500mg)` and `Contains Paracetamol (500mg). Take once daily for 5 days.` without a medicine-specific review flag. Evidence is the saved golden output and fresh `reference-strength-reproduction.json`; name-only lookup in `inference.py` supplies the composition used by `build_insight`, and details renders it. This can mislead a reader of the summary/report. It does not block the verified 500 mg demo fixture, but it blocks an unqualified claim that the MVP's reference summaries are complete. The smallest appropriate fix is to reject or omit strength-conflicting metadata, label the conflict for review, and cover the 650/500 case with a focused regression test. Product code was not changed in this follow-up.
 
 The PRD requires human review and exact-name inventory, not autonomous clinical interpretation or perfect OCR. For this fixture, the parser returned `Paracetamol` and a separate `500 mg` strength. The seeded inventory is `Paracetamol 500`; a legitimate patient review normalized the name before matching. Without that correction, exact inventory availability can be missed. This is an actual known matching limit, not a claim of automatic medicine equivalence.
 
@@ -73,7 +77,8 @@ Every item here includes expected/actual behavior, evidence, impact, presentatio
 | Capability/status | Expected and actual behavior | Evidence | User impact / demo blocker | Smallest appropriate response |
 | --- | --- | --- | --- | --- |
 | P1: OCR latency, COMPLETE AND VERIFIED with a measured limit | A review should complete within the planned segment. Observed 43.262/49.388 seconds including refresh/back/forward; tens of seconds remain necessary. | `results.json` A/B timings. | Audience wait; not a blocker within the revised segment. | Warm before presenting, budget about a minute, use backup if the allotted segment expires. No model/version change justified. |
-| P1: Fully offline styled live UI, IMPLEMENTED BUT UNVERIFIED | A network-independent live presentation would keep styling available. Current pages request Tailwind CDN/Google fonts; online captures worked, offline styling was not tested. | Templates; earlier font-wait failure; final real screenshots. | Network loss can affect layout. Conditional blocker if presenting without usable assets. | Pre-open/check pages and keep local backup; vendor existing assets only if offline live operation becomes a requirement. |
+| P1: Strength-consistent medicine references, BROKEN | Expected matching strength or explicit unresolved metadata. Actual 650 mg dosage is paired with 500 mg composition/insight and no medicine-level flag; global review remains required. | Fresh synthetic parser reproduction and saved golden output. | Conflicting medicine information; not a blocker for the verified 500 mg fixture. | Omit/reject conflicting metadata, add a review reason and a focused strength-mismatch test before claiming complete reference fidelity. |
+| P1: Live UI has a known network dependency; offline live styling is unverified | Current pages request Tailwind CDN/Google fonts. Online captures worked; offline live styling was not tested or established. The separate offline screenshot fallback was verified. | Templates; earlier font-wait failure; final real screenshots and backup check. | Network loss can affect layout. Conditional blocker if presenting without usable assets. | Pre-open/check pages and keep local backup; vendor existing assets only if offline live operation becomes a requirement. |
 | P2: Broad header extraction, PARTIALLY IMPLEMENTED capability outside essential marketplace identity | Patient/doctor/date fields exist; this printed fixture's header metadata remained `N/A` while medicine extraction succeeded. | Actual OCR snapshots in `A-ocr-history.json`/`B-ocr-history.json`. | Informational headers can be missing. Account ownership still uses authenticated identity. Not a demo blocker. | State the limitation; do not infer identity from OCR. Extend parsing only with a representative failing fixture if required. |
 | P2: Arbitrary prescription-row repair, limited capability | Existing extracted fields can be corrected; adding/removing medicine rows is not supported by patient draft/confirmation count checks. | `web.py` save/confirmation validation. Code limit; no omitted row occurred in this fixture. | A missed/spurious row needs a clearer upload or professional assistance; no arbitrary full-list editor. Not a blocker for verified fixture. | Keep the review scope explicit; add list editing only if agreed and safely tested. Do not invent omitted medicines. |
 | P2: Exact inventory naming, COMPLETE AND VERIFIED with a limit | Matching uses exact normalized medicine names, not name-plus-strength equivalence. The name required human normalization from Paracetamol to Paracetamol 500. | Original OCR vs patient-edited order snapshot; `marketplace.py`. | Availability may be missed with different labels. Not a blocker after honest source review. | Maintain exact supported inventory names and show the correction explicitly. Do not introduce automatic substitutions. |
@@ -108,7 +113,7 @@ Historical 17.3-second upload-to-review and 1.06-second cold/217-ms warm details
 
 ## E. Clinical and operational requirements
 
-**EXTERNAL VALIDATION:** ten synthetic golden text cases and 203 application tests do not establish clinical accuracy, handwriting reliability, appropriate dispensing, medicine equivalence, regulatory permission, or authorization to use identifiable patient data.
+**EXTERNAL VALIDATION:** ten synthetic golden text cases and 203 application tests do not establish clinical accuracy, handwriting reliability, appropriate dispensing, medicine equivalence, regulatory permission, or authorization to use identifiable patient data. The clean 650 mg golden case checks extracted fields but does not expect composition fidelity, so it passes despite the observed 500 mg contradiction. This concrete software defect must not be dismissed as only an external-validation gap.
 
 Real pharmacy onboarding/licence verification, a qualified clinical evaluation with representative prescriptions, privacy and regulatory review for the deployment, consent governance, retention/audit ownership, dataset governance, incident response/security operations, encrypted managed storage, production deployment and recovery validation remain separate requirements. The test pharmacist/admin were synthetic actors, not independent professional validators. Local-delivery status changes do not prove logistics service exists.
 
@@ -118,14 +123,15 @@ This is a ranked follow-up list, not a new development roadmap:
 
 1. **EXTERNAL VALIDATION:** obtain qualified clinical and operational evaluation before any real-patient use; restrict current operation to synthetic demonstrations.
 2. **P1:** preflight the actual projector and network assets, keep the eight-screen offline backup available, and use the measured OCR budget.
-3. **P2:** if representative user evidence requires it, address missed/spurious medicine rows, exact-label friction, and reference/header coverage with failing fixtures and narrow regression tests.
-4. **P2 / EXTERNAL VALIDATION:** rehearse OIDC, PostgreSQL recovery, screen-reader and real staff workflows before making claims about those modes.
-5. **OUT OF SCOPE:** consider deferred commerce/logistics features only after an explicit scope decision.
+3. **P1:** correct the reproduced strength/reference contradiction before claiming complete medicine-reference fidelity; use the existing 650 mg counterexample and a narrow regression test. Keep this week's demonstrated fixture and limitation statement explicit.
+4. **P2:** if representative user evidence requires it, address missed/spurious medicine rows, exact-label friction, and reference/header coverage with failing fixtures and narrow regression tests.
+5. **P2 / EXTERNAL VALIDATION:** rehearse OIDC, PostgreSQL recovery, screen-reader and real staff workflows before making claims about those modes.
+6. **OUT OF SCOPE:** consider deferred commerce/logistics features only after an explicit scope decision.
 
 ## Changes and quality gates
 
 Product code, OCR model selection, dependency pins, indexes and released tag remain unchanged. The necessary presentation change is a guarded synthetic setup/serve/reset utility plus a reset-scope regression test and documentation. The old seed script is reused for the approved pharmacy and prices. It does not create fake OCR analyses or order states.
 
-Final gates: **203 pytest passed**, **golden 10/10**, **accessibility 10/10**, **Ruff passed**, **Python compilation passed**, **fresh Alembic head `0002_marketplace`**, **two real-browser pickup flows passed**, **supplemental delivery/failures/staff review passed**, and desktop/mobile checks passed. There is one non-failing Starlette TestClient deprecation warning. Reset-scope and active-processing guards have focused regression tests. The offline backup's eight image files and navigation were verified in Chromium. `git diff --check` passed; staging is limited to the utility, its tests and project documentation. Screenshots, databases, passwords, source fixtures, OCR caches and logs are retained only in ignored runtime directories.
+Recorded preparation gates: **203 pytest passed**, **golden 10/10**, **accessibility 10/10**, **Ruff passed**, **Python compilation passed**, **fresh Alembic head `0002_marketplace`**, **two real-browser pickup flows passed**, **supplemental delivery/failures/staff review passed**, and desktop/mobile checks passed. These gates were not broadly rerun for the documentation-only follow-up and do not cover the reproduced reference-strength defect. There is one non-failing Starlette TestClient deprecation warning. Reset-scope and active-processing guards have focused regression tests. The offline backup's eight image files and navigation were verified in Chromium. Screenshots, databases, passwords, source fixtures, OCR caches and logs remain only in ignored runtime directories.
 
 Commit identification is available with `git log -1 --oneline` on the presentation branch and is reported with delivery; the release tag still identifies the original baseline.

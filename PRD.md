@@ -21,3 +21,5 @@ The platform helps patients understand and fulfil an existing prescription; it d
 ## Presentation verification
 
 The 11 October 2026 local synthetic rehearsal verified the agreed patient-to-pharmacy software workflow twice with real OCR, plus approval, stock conflicts, delivery states and staff correction. See [presentation evidence and limits](docs/PRESENTATION_GAP_REPORT.md) and the [demo runbook](docs/DEMO_RUNBOOK.md). Clinical and real-world operational validation remain separate.
+
+Follow-up evidence review reproduced a medicine-reference strength contradiction (650 mg extraction, 500 mg composition/insight). The controlled 500 mg demo remains ready with limitations; the full MVP judgment is partially satisfied until this summary-fidelity defect is addressed. No requirement was removed to fit the demonstration.

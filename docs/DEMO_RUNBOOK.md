@@ -87,6 +87,8 @@ Pre-open the pages so Tailwind CDN and font assets load. The current UI depends 
 
 The clear fixture has high OCR confidence but still requires review; do not pretend it contains a low-confidence field. Uncertainty labeling is covered by synthetic golden cases, and unreadable input was tested with real OCR. Patient/doctor/date metadata remained `N/A` for this fixture.
 
+The follow-up MVP review reproduced a reference-strength defect: synthetic `Paracetamol 650 tab od 5 days` retains dosage 650 mg but displays a 500 mg dataset composition/insight without a medicine-level flag. Global human review remains mandatory. The verified 500 mg fixture does not contain this contradiction. State that the transaction workflow is verified but the full MVP remains partially satisfied pending reference consistency; do not claim golden 10/10 validates medicine-reference fidelity.
+
 Demonstrate at most two negative cases: the disabled button before consent, and optionally an excessive quote quantity (`21` with stock `20`) producing a safe stock error. Restore `2` and submit. Keep corrupt-file, unauthorized-access, and stock-change-at-acceptance tests in the technical report.
 
 ## Reset and recovery
@@ -117,13 +119,14 @@ After rehearsal, stop the dedicated server with Ctrl+C. Reset synthetic rows if 
 
 Three demonstrated accomplishments: persisted real OCR with refresh-safe review; protected, authenticated patient-to-pharmacist handoff; integer-paise quotes with stock rechecking and audited fulfillment.
 
-Three limitations: CPU OCR takes tens of seconds; name/strength normalization requires human review and exact inventory names; software tests do not establish clinical accuracy or real-world pharmacy operations. Web asset dependence is an additional presentation risk.
+Three limitations: CPU OCR takes tens of seconds; dataset references can conflict with extracted strength and exact inventory names need human normalization; software tests do not establish clinical accuracy or real-world pharmacy operations. Web asset dependence is an additional presentation risk.
 
 | Likely question | Accurate answer |
 | --- | --- |
 | Is this an LLM or medical advice system? | The presentation uses real PaddleOCR and local rule-based fallback structuring. It reads an existing prescription and requires human review; it does not diagnose or prescribe. |
 | Does 99.6% confidence mean clinical accuracy? | No. That is the engine's confidence for this clear synthetic image. Ten golden text cases are regression evidence, not clinical validation. |
 | Why correct the extracted name? | The parser separates name and strength; marketplace inventory matches exact normalized names. We compare with the original and enter the supported exact inventory name. |
+| Does the medicine dataset always match the prescribed strength? | No. We reproduced a 650 mg extraction with a 500 mg composition/insight. The controlled 500 mg demo works, but complete reference fidelity is an unresolved software gap and the MVP judgment is partial. |
 | Why is quantity two? | It is a synthetic test quantity to show server totals and stock updates. A qualified pharmacist must determine real dispensing quantities. |
 | What does COD acceptance do? | It accepts a verified quote and reserves/decrements stock. No online payment is collected. |
 | Does delivery track a courier? | Only pharmacy-entered fulfillment states were verified. No GPS or real logistics integration exists. |
