@@ -13,3 +13,7 @@
 - Patient pages prioritize upload, review, pharmacy availability, and order timeline.
 - The patient review page shows editable medicine fields, visible uncertainty, a link to the original, Save edits, and Confirm prescription. Upload opens a dedicated processing page that shows saved OCR and structuring stages without invented percentages. Failed processing offers a retry path.
 - Pharmacy pages prioritize pending requests, original-prescription access, exact inventory, quote fields, and fulfillment actions.
+
+## Presentation evidence
+
+The 11 October 2026 real-browser rehearsal checked 1366px laptop and 390px mobile review, pharmacist order and history states, plus a long-name pharmacy inventory row. Essential actions and reflow passed without a product redesign. The local eight-screen backup shows actual captured states; existing CDN/font availability and physical projector/screen-reader checks remain separate limits.

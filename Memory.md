@@ -4,6 +4,10 @@
 
 SimpliScribe is a prescription-first FastAPI/Jinja marketplace MVP. It converts OCR output into structured medicine requirements, preserves patient edits as separate versions, matches approved pharmacies by Indian PIN code and exact normalized inventory names, and supports pharmacist-verified COD pickup/local-delivery orders.
 
+## Final presentation checkpoint — 11 October 2026
+
+Released tag `v0.2.0-rc.1` remains at `db1ecd5`; presentation work uses `presentation-readiness-20261011`. Windows Python 3.11.15 / PaddlePaddle 3.2.2 / PaddleOCR 3.4.0 / PaddleX 3.4.3 were reverified. Two real-browser patient-to-pickup-history rehearsals passed with upload-to-review 43.262/49.388 seconds, Rs 50 server totals and stock 20 -> 18. Reset/re-registration ran inside the same warm app. Approval, separate-pharmacy authorization, changed-stock acceptance rejection, delivery states, blank-source retry and retained professional correction also passed. Final checks: 203 pytest, golden 10/10, accessibility 10/10, Ruff, compilation, fresh Alembic head. No product blocker required a code fix; only guarded demo setup and documentation were added. Current evidence is ignored under `tmp/presentation-demo-49uoev_n/evidence-final/`; follow `docs/DEMO_RUNBOOK.md` and `docs/PRESENTATION_GAP_REPORT.md`. This clear printed fixture is not clinical/handwriting validation; offline live styling and independent operational validation are not established. No push/release/public deployment is authorized by this checkpoint.
+
 ## Fixed decisions
 
 - No diagnosis, prescribing, automatic substitution, online payments, split orders, GPS distance, logistics, email, or SMS.

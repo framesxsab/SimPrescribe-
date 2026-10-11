@@ -13,3 +13,5 @@
 - Store money as integer paise and enforce order transitions server-side.
 - Reuse FastAPI, Jinja, SQLAlchemy, and standard-library security primitives before adding dependencies.
 - Preserve unrelated work and update tests and project documents with each phase.
+
+- Faculty demonstrations use marked disposable synthetic databases, generated local credentials, real OCR and normal order transitions; never reset production data, fabricate results, or change the released tag. Captured backups must be identified as previously verified output.

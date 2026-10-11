@@ -16,6 +16,10 @@ OCR, structured medication summaries, uncertainty labels, alternatives as refere
 
 Payments, refunds, logistics, maps, split fulfillment, external notifications, password reset/email verification, and any clinical decision functionality.
 
+## Final presentation preparation — 11 October 2026
+
+Two fresh-session browser rehearsals passed real OCR through pickup fulfillment/history; the second reset synthetic rows while the app remained warm. Approval, delivery states, stock rechecks, unauthorized sources, unreadable retries and staff correction were also checked. Current gates: 203 pytest, golden 10/10, accessibility 10/10, Ruff, compilation and fresh Alembic. A guarded repeatable setup, [runbook](docs/DEMO_RUNBOOK.md), [gap report](docs/PRESENTATION_GAP_REPORT.md) and ignored screenshot backup are prepared. OCR took 43.262/49.388 seconds; live UI web assets and external validation remain limitations. The existing RC tag is unchanged; no public deployment occurred.
+
 ## Prescription core stabilization checkpoint
 
 Persisted processing states, private source and OCR checkpoints, owner-scoped retry, patient review and saved edits, atomic confirmation, and the confirmation-gated pharmacy handoff are implemented. The patient upload hands off to a dedicated page that shows saved progress; refresh, retry, back/forward navigation, and confirmation were checked in the browser. The OCR cache is rooted to the project runtime directory, and the clean-browser OCR pass reached review. The development checkpoint passed automated tests, the synthetic golden gate, axe scans, keyboard checks, and mobile reflow checks. This does not establish clinical validation or production readiness; operational security and prospective clinical validation remain required before production use.
