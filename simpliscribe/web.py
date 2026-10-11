@@ -16,7 +16,7 @@ from fastapi import File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from .config import settings
-from .inference import hydrate_medication_references, reject_conflicting_references, structure_medications
+from .inference import dataset_payload, hydrate_medication_references, reject_conflicting_references, structure_medications
 from .ocr import extract_ocr_result, get_ocr_state, ocr_analysis_id, validate_document
 from .reporting import build_pdf_report
 from .retrieval import get_vector_cache
@@ -579,24 +579,79 @@ async def save_patient_draft(request: Request, analysis_id: str, payload: dict[s
         raise HTTPException(status_code=404, detail="Prescription analysis not found.")
     if analysis.get("prescription_state") != "review_required":
         raise HTTPException(status_code=409, detail="Prescription is not open for edits.")
-    incoming = payload.get("medications")
-    originals = analysis.get("original_medications") or analysis.get("medications") or []
-    if not isinstance(incoming, list) or not originals or len(incoming) != len(originals):
-        raise HTTPException(status_code=400, detail="Review every medicine before saving edits.")
-    cleaned = []
-    fields = {"name", "type", "dosage", "frequency", "duration"}
-    for medication in incoming:
-        if not isinstance(medication, dict) or not str(medication.get("name") or "").strip():
-            raise HTTPException(status_code=400, detail="Every medicine requires a name.")
-        cleaned.append({field: str(medication.get(field) or "").strip()[:500] for field in fields})
     previous = deepcopy(analysis)
+    originals = analysis.get("original_medications") if analysis.get("original_medications") is not None else analysis.get("medications", [])
+    current_rows = analysis.get("patient_draft_medications") if analysis.get("patient_draft_medications") is not None else analysis.get("medications", [])
+    cleaned = _clean_patient_medicine_rows(payload.get("medications"), current_rows, originals)
     versions = list(analysis.get("patient_draft_versions") or [])
-    versions.append({"recorded_at": utc_now_iso(), "medications": deepcopy(analysis.get("patient_draft_medications") or originals)})
+    prior_draft = analysis.get("patient_draft_medications")
+    versions.append({"recorded_at": utc_now_iso(), "medications": deepcopy(prior_draft if prior_draft is not None else originals)})
     analysis["patient_draft_medications"] = cleaned
     analysis["patient_draft_versions"] = versions
     if not update_analysis_record(analysis_id, owner, analysis, expected_record=previous):
         raise HTTPException(status_code=409, detail="Prescription changed. Reload and try again.")
     return {"analysis_id": analysis_id, "version": len(versions)}
+
+
+_PATIENT_ENTERED_REVIEW_REASON = "Patient-entered medicine; a pharmacist must verify it against the original prescription."
+
+
+def _clean_patient_medicine_rows(incoming: Any, current_rows: list[dict[str, Any]], originals: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if not isinstance(incoming, list) or len(incoming) > 50:
+        raise HTTPException(status_code=400, detail="Review at most 50 medicine lines.")
+    if not isinstance(originals, list):
+        raise HTTPException(status_code=400, detail="Original medicine list is invalid.")
+    current_rows = current_rows if isinstance(current_rows, list) else []
+
+    existing_by_source: dict[int, dict[str, Any]] = {}
+    for position, row in enumerate(current_rows or []):
+        if not isinstance(row, dict) or row.get("patient_entered"):
+            continue
+        source_index = row.get("source_index", position)
+        if type(source_index) is int and 0 <= source_index < len(originals) and source_index not in existing_by_source:
+            existing_by_source[source_index] = row
+
+    used_source_indices: set[int] = set()
+    cleaned = []
+    fields = {"name", "type", "dosage", "frequency", "duration"}
+    for position, medication in enumerate(incoming):
+        if not isinstance(medication, dict) or not str(medication.get("name") or "").strip():
+            raise HTTPException(status_code=400, detail="Every medicine requires a name.")
+        if "source_index" in medication:
+            source_index = medication["source_index"]
+        else:
+            # Keep positional clients working while the review page sends stable source indices.
+            current = current_rows[position] if position < len(current_rows) else {}
+            current = current if isinstance(current, dict) else {}
+            source_index = None if current.get("patient_entered") else current.get("source_index", position)
+        if source_index is not None and (
+            type(source_index) is not int
+            or source_index < 0
+            or source_index >= len(originals)
+            or source_index in used_source_indices
+        ):
+            raise HTTPException(status_code=400, detail="Each original medicine line can appear only once.")
+
+        if source_index is None:
+            row = {
+                **dataset_payload(None, include_optional=False),
+                "category": "General",
+                "insight": "",
+                "patient_entered": True,
+                "requires_review": True,
+                "review_reasons": [_PATIENT_ENTERED_REVIEW_REASON],
+                "source_index": None,
+            }
+        else:
+            used_source_indices.add(source_index)
+            row = deepcopy(existing_by_source.get(source_index, originals[source_index]))
+            row["source_index"] = source_index
+            row.pop("patient_entered", None)
+
+        row.update({field: str(medication.get(field) or "").strip()[:500] for field in fields})
+        reject_conflicting_references(row)
+        cleaned.append(row)
+    return cleaned
 
 
 async def review_analysis(request: Request, analysis_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -670,20 +725,13 @@ async def patient_review_analysis(request: Request, analysis_id: str, payload: d
     previous_analysis = deepcopy(analysis)
     medications = payload.get("medications")
     status = str(payload.get("status") or "")
-    if status not in {"confirmed", "corrected"} or not isinstance(medications, list) or len(medications) != len(analysis.get("medications") or []):
+    if status not in {"confirmed", "corrected"} or not isinstance(medications, list) or not medications:
         raise HTTPException(status_code=400, detail="Review every extracted medicine before confirmation.")
-    allowed = {"name", "type", "dosage", "frequency", "duration"}
-    cleaned = []
-    for medication in medications:
-        if not isinstance(medication, dict) or not str(medication.get("name") or "").strip():
-            raise HTTPException(status_code=400, detail="Every medicine requires a name.")
-        current = dict(analysis["medications"][len(cleaned)])
-        for field in allowed:
-            if field in medication:
-                current[field] = str(medication[field]).strip()[:500]
-        reject_conflicting_references(current)
-        cleaned.append(current)
-    analysis.setdefault("original_medications", deepcopy(analysis.get("medications") or []))
+    originals = analysis.get("original_medications") if analysis.get("original_medications") is not None else analysis.get("medications", [])
+    current_rows = analysis.get("patient_draft_medications") if analysis.get("patient_draft_medications") is not None else analysis.get("medications", [])
+    cleaned = _clean_patient_medicine_rows(medications, current_rows, originals)
+    if analysis.get("original_medications") is None:
+        analysis["original_medications"] = deepcopy(analysis.get("medications") or [])
     versions = list(analysis.get("patient_review_versions") or [])
     versions.append({
         "recorded_at": utc_now_iso(),
@@ -691,6 +739,7 @@ async def patient_review_analysis(request: Request, analysis_id: str, payload: d
         "medications": deepcopy(analysis.get("medications") or []),
     })
     analysis["medications"] = cleaned
+    analysis["patient_draft_medications"] = deepcopy(cleaned)
     analysis["patient_review_status"] = status
     analysis["patient_confirmed_at"] = utc_now_iso()
     analysis["patient_review_versions"] = versions

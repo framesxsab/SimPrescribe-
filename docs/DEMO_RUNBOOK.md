@@ -15,7 +15,7 @@ $DemoPython = (Resolve-Path '.\.venv-windows-rc\Scripts\python.exe').Path
 
 `prepare` first checks whether the port can bind without stopping any process. If occupied, choose another port, for example `--port 8766`. It creates a new `tmp/presentation-demo-*` directory, generates local passwords/session secret, applies both Alembic migrations, seeds the approved pharmacy, and creates fixtures. It never copies `.env` or uses the normal application database. There is no global Python fallback.
 
-The current rehearsal directory is `tmp/presentation-demo-ougzjtss` (port `8767`); its credentials are in its ignored `demo.json`. Fresh source screenshots, logs, countercase and backup are in `evidence-fresh`. To use that prepared directory, first run the reset command below. Alternatively prepare a new directory and use the path/port it prints.
+The current rehearsal directory is `tmp/presentation-demo-ougzjtss` (port `8767`); its credentials are in its ignored `demo.json`. The original evidence in `evidence-fresh` is preserved. The final post-change Chromium captures, logs, PDF, countercase and offline backup are in `evidence-review-completion`. To use that prepared directory, first run the reset command below. Alternatively prepare a new directory and use the path/port it prints.
 
 Use the exact `DEMO_DIRECTORY=` printed by preparation:
 
@@ -43,7 +43,7 @@ Invoke-RestMethod 'http://127.0.0.1:8765/api/live'
 Invoke-RestMethod 'http://127.0.0.1:8765/api/health'
 ```
 
-Expect `alive`, then health `ready`, `ocr_ready=true`, `lexicon_index_ready=true`, `configured_provider=fallback`, and `authentication_required=true`. Latest startup took 3.621 seconds to first liveness; OCR was ready 16.484 seconds after process launch. Wait for readiness; do not claim models are ready merely because the login screen loads.
+Expect `alive`, then health `ready`, `ocr_ready=true`, `lexicon_index_ready=true`, `configured_provider=fallback`, and `authentication_required=true`. In the final post-change rehearsals, first liveness took 3.613 seconds and OCR became ready 18.959 seconds after process launch. Wait for readiness; do not claim models are ready merely because the login screen loads.
 
 ## Accounts and fixture
 
@@ -55,7 +55,7 @@ Passwords exist only in the ignored local `demo.json`. Read them locally before 
 | Approved pharmacist | `presentation-pharmacy@example.test` | Seeded using `DEMO_PHARMACY_PASSWORD`. |
 | Optional administrator | `presentation-admin@example.test` | Local bootstrap login using `ADMIN_PASSWORD`; use only for approval demonstration. |
 
-The newest real-OCR evidence is in `tmp/presentation-demo-ougzjtss/evidence-fresh/`. For the prepared demo database, reset the marked directory before presenting, then run:
+The newest real-OCR evidence is in `tmp/presentation-demo-ougzjtss/evidence-review-completion/`. For the prepared demo database, reset the marked directory before presenting, then run:
 
 ```powershell
 & $DemoPython -m scripts.presentation_demo reset --directory tmp/presentation-demo-ougzjtss
@@ -90,17 +90,17 @@ Pre-open the pages so Tailwind CDN and font assets load. The current UI depends 
 | Time | Actions and expected screens |
 | --- | --- |
 | 0:00-0:45 | Explain the review-aid problem and synthetic-only boundary. Register the patient, then sign in. Show the dashboard and private history. |
-| 0:45-1:55 | Choose the fixture, show that Start review requires consent, check consent, and submit once. Show the persisted processing page. Explain original-source retention and human review while OCR runs. Budget about 50 seconds; upload-to-review was 49.393/40.541 seconds. |
-| 1:55-2:30 | Open the original. OCR extracted `Paracetamol` with strength `500 mg` and `twice daily`. Normalize the reviewed medicine name to the exact inventory name `Paracetamol 500`; enter the original timing `1-0-1`. Keep strength/form/duration consistent with the source. Save changes, refresh to demonstrate persistence, then Confirm medicine list. |
+| 0:45-1:55 | Choose the fixture, show that Start review requires consent, check consent, and submit once. Show the persisted processing page. Explain original-source retention and human review while OCR runs. Budget 45-60 seconds; the latest upload-to-review runs took 43.370 and 34.103 seconds. |
+| 1:55-2:30 | Open the original. OCR extracted `Paracetamol` with strength `500 mg` and `twice daily`. Normalize the reviewed medicine name to the exact inventory name `Paracetamol 500`; enter the source timing `1-0-1`. Save, refresh, and confirm. The Add/Remove controls are available on this screen. |
 | 2:30-3:45 | Find pharmacies near me. Show the approved matching PIN and `1/1` inventory availability. Select Pickup and request a pharmacist quote. Switch to the separate pharmacist session, open the request, open/download the original, select exact inventory, enter quantity `2`, unit price `25.00`, and a synthetic verification note. Submit the verified quote. |
 | 3:45-4:30 | Switch to patient, refresh the order and show Rs 50.00. Accept COD quote. Stock changes 20 to 18. Switch to pharmacist: Start preparing -> Mark ready for pickup -> Mark fulfilled. Patient opens Orders and sees Fulfilled with the persisted timeline. |
 | 4:30-5:00 | Explain FastAPI/Jinja, real PaddleOCR plus transparent fallback structuring, SQLite locally/PostgreSQL for production, medicine indexes, ownership/CSRF protections, and the open-source RC. State the limitations below. |
 
-The clear fixture has high OCR confidence but still requires review; do not pretend it contains a low-confidence field. Real OCR countercase `synthetic-prescription-650.png` preserved 650 mg, omitted the conflicting dataset entry, and marked the medicine for review through confirmation/details. Uncertainty labeling is also covered by synthetic golden cases, and unreadable input was tested with real OCR. Patient/doctor/date metadata remained `N/A` for the main fixture.
+The clear fixture has high OCR confidence but still requires review; do not pretend it contains a low-confidence field. Its single source medicine is correctly detected. In both post-change real-OCR rehearsals, the browser exercised Add by removing that row and re-entering the same source-supported medicine as a patient-entered line; saving, refresh, confirmation, PDF, pharmacy discovery and fulfillment all used that line. This verifies the Add path but is not evidence that OCR missed a medicine. To show the live control without creating a duplicate, open the blank Add form and remove it without submitting.
 
-One known workflow limit matters if OCR drops or invents a line: the patient can edit each extracted field but cannot add or remove medicine rows. Use the fixture whose single Paracetamol line is present; do not imply the rehearsal demonstrates correcting an incorrect medicine count. The MVP remains partially satisfied until the list can be reconciled safely.
+False-positive removal was tested separately in Chromium with a controlled OCR-shaped analysis: the synthetic original listed Paracetamol while a clearly labeled test-only `NotInSource 90` line was seeded into the analysis. The patient removed that row, saved, refreshed and confirmed; only Paracetamol remained in the confirmed list while the original OCR-shaped snapshot and source stayed preserved. Evidence is in `controlled-row-removal-before.png`, `controlled-row-removal-after-refresh.png`, `controlled-row-removal-confirmed.png`, and `controlled-row-removal.json`. This is a UI/persistence test, not a real OCR result; do not present it as newly generated OCR.
 
-For the real 650 mg countercase, the application showed a medicine review flag, preserved the dose and suppressed the conflicting 500 mg composition through confirmation/details. The PDF report now does the same. Patients still cannot add a dropped medicine or remove a spurious one. Present the controlled single-line fixture and state that the MVP remains partially satisfied for this reason. Golden 10/10 is an extraction regression score, not clinical validation.
+The review page, details, order page and PDF mark manually entered lines for pharmacist verification. An empty medicine list cannot be confirmed or ordered. The real OCR countercase `synthetic-prescription-650.png` again preserved 650 mg, omitted the conflicting dataset entry, and marked review through confirmation/details in 29.433 seconds. Uncertainty labeling is also covered by synthetic golden cases, and unreadable input was tested with real OCR. Patient/doctor/date metadata remained `N/A` for the main fixture. Golden 10/10 is an extraction regression score, not clinical validation.
 
 Demonstrate at most two negative cases: the disabled button before consent, and optionally an excessive quote quantity (`21` with stock `20`) producing a safe stock error. Restore `2` and submit. Keep corrupt-file, unauthorized-access, and stock-change-at-acceptance tests in the technical report.
 
@@ -124,7 +124,7 @@ One order is retained per prescription/pharmacy, including after fulfillment; an
 
 ## Backup and cleanup
 
-Verified evidence is retained locally in `tmp/presentation-demo-ougzjtss/evidence-fresh/`. Open its `BACKUP.html` locally; it uses eight actual rehearsal-B screenshots without a server or network. It labels these as previously verified synthetic output. The strength-conflict screenshots `C-01` through `C-03`, raw OCR records, order timelines, timing JSON, and logs stay beside the backup. All are ignored runtime artifacts, not source-controlled screenshots.
+Verified evidence is retained locally in `tmp/presentation-demo-ougzjtss/evidence-review-completion/`. Open its `BACKUP.html` locally; it uses eight actual post-change rehearsal-B screenshots without a server or network and labels them as previously verified synthetic output. The backup includes the updated patient-entered review screen. The controlled row-removal captures are kept separate as technical evidence. Strength-conflict screenshots `C-01` through `C-03`, raw OCR records, order timelines, timing JSON, PDF and logs stay beside the backup. All are ignored runtime artifacts, not source-controlled screenshots.
 
 After rehearsal, stop the dedicated server with Ctrl+C. Reset synthetic rows if desired. Leave the marked directory/evidence in place until the presentation; complete cleanup is optional. Do not run recursive cleanup against `data`, `uploads`, caches, production configuration, or an inferred path.
 
@@ -132,13 +132,14 @@ After rehearsal, stop the dedicated server with Ctrl+C. Reset synthetic rows if 
 
 Three demonstrated accomplishments: persisted real OCR with refresh-safe review; protected, authenticated patient-to-pharmacist handoff; integer-paise quotes with stock rechecking and audited fulfillment.
 
-Three limitations: CPU OCR takes tens of seconds; dataset references can conflict with extracted strength and exact inventory names need human normalization; software tests do not establish clinical accuracy or real-world pharmacy operations. Web asset dependence is an additional presentation risk.
+Three limitations: CPU OCR takes tens of seconds; exact inventory names may need patient normalization and source verification; synthetic software tests do not establish clinical accuracy or real-world pharmacy operations. Web asset dependence is an additional presentation risk.
 
 | Likely question | Accurate answer |
 | --- | --- |
 | Is this an LLM or medical advice system? | The presentation uses real PaddleOCR and local rule-based fallback structuring. It reads an existing prescription and requires human review; it does not diagnose or prescribe. |
 | Does 99.6% confidence mean clinical accuracy? | No. That is the engine's confidence for this clear synthetic image. Ten golden text cases are regression evidence, not clinical validation. |
 | Why correct the extracted name? | The parser separates name and strength; marketplace inventory matches exact normalized names. We compare with the original and enter the supported exact inventory name. |
+| Did OCR miss a medicine in the live fixture? | No. Its one source line was detected. Add was verified by re-entering that source-supported line as patient-entered; false-positive removal was tested separately with a clearly labeled seeded OCR-shaped case. |
 | How does the app handle a reference strength conflict? | A synthetic 650 mg real-OCR countercase retained 650 mg, suppressed the 500 mg dataset reference and showed a review warning through confirmation/details. Compound and concentration cases also fail closed in regression tests. |
 | Why is quantity two? | It is a synthetic test quantity to show server totals and stock updates. A qualified pharmacist must determine real dispensing quantities. |
 | What does COD acceptance do? | It accepts a verified quote and reserves/decrements stock. No online payment is collected. |

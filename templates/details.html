@@ -130,6 +130,9 @@
                                         {% if med.requires_review %}
                                         <div class="mt-1 text-[10px] font-bold uppercase tracking-wide text-amber-700">Needs review</div>
                                         {% endif %}
+                                        {% if med.patient_entered %}
+                                        <div class="mt-1 text-[10px] font-bold text-amber-700">Patient-entered, not OCR-verified</div>
+                                        {% endif %}
                                         {% if med.category and med.category != 'General' %}
                                         <div class="text-[10px] text-slate-500 mt-0.5">{{ med.category }}</div>
                                         {% endif %}

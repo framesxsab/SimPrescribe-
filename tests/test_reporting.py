@@ -34,6 +34,27 @@ def test_build_pdf_report_produces_valid_pdf_with_medication():
     assert len(pdf_bytes) > 500
 
 
+def test_patient_entered_line_pdf_requires_pharmacist_source_verification():
+    import fitz
+
+    pdf_bytes = build_pdf_report({
+        "id": "patient-entered-report",
+        "patient_name": "Synthetic Patient",
+        "medications": [{
+            "name": "Paracetamol 500", "type": "Tablet", "dosage": "500 mg",
+            "frequency": "once daily", "duration": "3 days", "patient_entered": True,
+            "requires_review": True,
+        }],
+    }, "SimpliScribe")
+    document = fitz.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        text = " ".join(page.get_text() for page in document)
+    finally:
+        document.close()
+    assert "Patient-entered line" in text
+    assert "A pharmacist must verify it against the original prescription" in text
+
+
 def test_build_pdf_report_renders_web_alternatives_row():
     import re
 

@@ -2,27 +2,27 @@
 
 11 October 2026. Baseline: `db1ecd5b326c2b9316245574fbcb17ca4f991765`, released tag `v0.2.0-rc.1`. Work branch: `presentation-readiness-20261011`. The tag was not altered. No push, release, or public deployment is part of this work.
 
-**Presentation judgment: DEMO READY WITH DOCUMENTED LIMITATIONS.** Two real-browser rehearsals completed patient registration through real OCR, review, confirmation, pharmacy quote, acceptance, pickup fulfillment, and history. Plan around the measured OCR delay and preflight the existing web assets; keep the local screenshot backup ready.
+**Presentation judgment: DEMO READY — DOCUMENTED LIMITATIONS.** Two fresh post-change Chromium rehearsals completed patient registration through real OCR, patient-entered row review, confirmation, pharmacy quote, acceptance, pickup fulfillment, and history. A separate controlled Chromium case verified false-positive removal and persistence. Plan around the measured OCR delay and preflight the existing web assets; keep the local screenshot backup ready.
 
-**MVP judgment: MVP REQUIREMENTS PARTIALLY SATISFIED.** The patient-to-pharmacy transaction flow is verified and the reproduced strength-reference conflict now fails closed, including in the PDF report. A separate review limit remains: patients can edit extracted rows but cannot add a medicine OCR omitted or remove a spurious line, although the screen tells patients to fix missing content. The single-line presentation fixture did not exercise that limitation.
+**MVP judgment: MVP REQUIREMENTS SATISFIED.** The agreed synthetic software flow is verified, including adding a patient-entered medicine line, removing a false-positive row, preserving the original OCR snapshot, and carrying the confirmed list through the pharmacist quote and fulfillment flow. The live fixture correctly extracted its one line, so the missed/false-positive cases are identified as controlled UI verification rather than claimed as real OCR outcomes.
 
 **NOT CLINICALLY VALIDATED / NOT APPROVED FOR REAL-WORLD PATIENT DEPLOYMENT.** No independent evidence changing that judgment was supplied or created.
 
 ## Evidence and method
 
-Current evidence directory: `tmp/presentation-demo-ougzjtss/evidence-fresh/` (ignored, local, synthetic only).
+Current post-change evidence directory: `tmp/presentation-demo-ougzjtss/evidence-review-completion/` (ignored, local, synthetic only). The earlier `evidence-fresh/` directory remains preserved.
 
-- `results.json`: both full rehearsals, actual OCR text/lines/confidence/provider, timings, stock before/after, final orders and timelines, 12 desktop/mobile reflow observations, and browser errors (none).
-- `negative-results.json`: controlled failure checks, administrator approval, local-delivery order/timeline, optional-details timings, unreadable retry and staff correction evidence.
-- `C-650-records.json` and `C-*`: real OCR countercase with 650 mg dosage, a visible review warning, removed conflicting composition/alternatives, and the same protection after confirmation/details. Its source image is explicitly synthetic.
-- `server.log`, `negative-server.log`, `finish-server.log`: actual localhost Uvicorn requests; no response was fabricated.
-- `A-*` and `B-*` PNGs: actual rendered application states. `BACKUP.html` displays eight selected captures locally.
-- `A-report.pdf`, `B-report.pdf`: successful PDF response bodies. PDF export passed HTTP/content checks; this run did not review printed PDF layout.
-- `pytest.log`: 218 tests passed. `golden-final.json`: ten synthetic text cases, 10/10. Accessibility suite: ten states, 10/10, zero violations; actual fulfilled pharmacist pages also had zero axe violations in A/B.
+- `results.json`: both post-change full rehearsals, actual OCR text/lines/confidence/provider, timings, stock before/after, patient-entered confirmed line, final orders/timelines, desktop/mobile reflow observations, and browser errors (none).
+- `controlled-row-removal.json` and `controlled-row-removal-*`: actual Chromium UI removal/save/refresh/confirmation using an explicitly seeded OCR-shaped false positive. This is not OCR output and is not presented as such.
+- `C-650-records.json` and `C-*`: post-change real OCR countercase with 650 mg dosage, a visible review warning, no conflicting 500 mg composition/reference, and the same protection after confirmation/details. Its source image is synthetic.
+- `server.log`: actual localhost Uvicorn requests for A/B/C; no response was fabricated.
+- `A-*` and `B-*` PNGs: actual rendered post-change application states. `BACKUP.html` displays eight selected B captures locally, including the changed review screen.
+- `A-report.pdf`, `B-report.pdf`: successful PDF response bodies. B's extracted PDF text includes the patient-entered verification note; the focused PDF regression verifies this behavior.
+- Final pytest run: 220 tests passed. Golden regression: 10/10. Accessibility suite: ten states, 10/10, zero violations; real browser runs also recorded zero page errors and no responsive overflow.
 
-The browser automation used real Chromium with separate patient/pharmacist cookie contexts against `simpliscribe.main:app`, `APP_ENV=development`, authentication enabled, real cached CPU PaddleOCR, fallback structuring, and external alternatives disabled. The accessibility suite uses its existing seeded accessibility app; it is a separate accessibility gate, not evidence of real OCR. The primary OCR/order flow used no test app, OCR stub, seeded analysis, or direct order-state mutation.
+The browser automation used real Chromium with separate patient/pharmacist cookie contexts against `simpliscribe.main:app`, `APP_ENV=development`, authentication enabled, real cached CPU PaddleOCR, fallback structuring, and external alternatives disabled. The two primary OCR/order runs used no test app, OCR stub, seeded analysis, or direct order-state mutation. Only the separate false-positive removal UI case used a labeled seeded OCR-shaped record; it did not create or mutate an order. The accessibility suite uses its existing seeded accessibility app and is a separate gate, not evidence of real OCR.
 
-Rehearsal A used a fresh migrated database and clean sessions. Rehearsal B reset only the marked synthetic database while the application and OCR reader remained warm, then repeated the workflow with fresh sessions. Both saved one analysis for the valid patient upload, survived processing refresh/back/forward, preserved a saved edit across refresh, and revisited a confirmed prescription from history.
+Rehearsal A used a fresh migrated database and clean sessions. Rehearsal B reset only the marked synthetic database while the application and OCR reader remained warm, then repeated the workflow with fresh sessions. In each, real OCR detected the fixture's single Paracetamol line; the patient removed it and re-entered the same source-supported line, explicitly marked patient-entered. Both preserved the original OCR/raw-text evidence, saved and refreshed the draft, confirmed the one-line list, generated details/PDF, found the approved PIN-matched pharmacy, requested and accepted the quote, and completed pickup through history. The separate controlled browser case removed the first OCR-shaped row and verified the remaining original line retained source index 1 across save, refresh and confirmation.
 
 Initial automation attempts encountered response-capture/navigation assumptions, a confirmation-conflict status expectation, and a screenshot wait on external fonts. These were harness failures, not evidence that the product failed. Their local evidence remains outside the final evidence directory. Later supplemental harness assumptions about completed-order reuse and the history response shape were corrected against the source; completed-order deduplication was retained. No product behavior was weakened to make a test pass.
 
@@ -36,11 +36,11 @@ Classifications apply to the evidence actually gathered in this run. A test of a
 | Authenticated upload and explicit consent | COMPLETE AND VERIFIED | Button disabled without consent, missing-consent API 400, real fixture upload 201 in A/B. |
 | Real OCR initialization and liveness | COMPLETE AND VERIFIED | Cached PaddleOCR reached ready; liveness stayed responsive during initializing. Actual OCR text/lines and confidence were saved. |
 | Processing progress, refresh/back/forward, no duplicate analysis | COMPLETE AND VERIFIED | Persisted processing/review states; A/B each retained one analysis for one valid upload. |
-| Patient corrections, saved draft, confirmation | COMPLETE AND VERIFIED for existing rows | Changed existing name/timing against source, saved/refreshed, confirmed; original OCR medications retained separately. |
-| Details, protected original, prescription history, PDF response | COMPLETE AND VERIFIED | Owner source bytes matched fixture; confirmed details and revisits passed; PDFs returned 200 and `%PDF` bodies. |
+| Patient correction, add/remove rows, saved draft and confirmation | COMPLETE AND VERIFIED | Real browser added a source-supported patient-entered row, saved/refreshed, confirmed and carried it downstream. A separate labeled OCR-shaped browser case removed the first false-positive row, saved/refreshed, confirmed only the retained line, and preserved its source index plus original OCR/raw text. Empty confirmation is rejected. |
+| Details, protected original, prescription history, PDF response | COMPLETE AND VERIFIED | Owner source bytes matched fixture; confirmed details show the patient-entered marker, history is revisitable, and B's PDF contains the correct medicine plus pharmacist-verification note. |
 | Medicine reference loading infrastructure | COMPLETE AND VERIFIED | Current required index and optional-details HTTP 200 cold/warm; this proves loading, not reference-strength fidelity. |
 | Strength-conflicting dataset information | COMPLETE AND VERIFIED within tested scope | Real OCR countercase preserves 650 mg, omits the mismatched composition/insight and alternatives, and flags review through confirmation/details/PDF. Compound and concentration cases are regression-tested fail-closed. |
-| Patient correction of medicine count | PARTIALLY IMPLEMENTED | Patient and staff can edit fields on existing rows; add/remove controls are absent, and draft/confirmation require the submitted row count to equal the extracted row count. |
+| Empty medicine list safety | COMPLETE AND VERIFIED | Empty drafts remain empty across refresh; the UI shows a recovery message and disables confirmation. The API rejects empty confirmation, and marketplace order creation rejects an empty confirmed list. |
 | Approved pharmacies and PIN coverage | COMPLETE AND VERIFIED | Seed pharmacy matched `400001`; outside-PIN discovery empty; pending pharmacy excluded and login rejected. |
 | Exact-name inventory, quantities and prices | COMPLETE AND VERIFIED | Paracetamol 500 inventory persisted; 20 starting units, manual quote quantity 2 at 2500 paise. |
 | Quote request and selected pharmacist source access | COMPLETE AND VERIFIED | Browser request and pharmacist queue; source 403 before request and 200 after selection. |
@@ -55,21 +55,21 @@ Classifications apply to the evidence actually gathered in this run. A test of a
 | Clinical accuracy, real dispensing, licence/onboarding and operational compliance | NOT CLINICALLY / OPERATIONALLY VALIDATED | Only synthetic sources and actors were used; independent evidence is required. |
 | Payments, GPS, real logistics, diagnosis/prescribing, automatic substitution, external notifications/password reset | DEFERRED BY DESIGN | Explicitly outside the agreed MVP; absence is not a software defect. |
 
-The transaction and reference-strength conflict flows passed after the guard. The patient review workflow still cannot reconcile the medicine-row count with the original, leaving a patient-facing gap in the agreed review outcome. This is why MVP requirements remain partially satisfied; it is separate from OCR clinical accuracy and intentionally deferred features.
+The transaction, patient row reconciliation, and reference-strength conflict flows passed after the changes. No known agreed essential software MVP gap remains in the tested synthetic workflow. That result does not establish OCR clinical accuracy or real pharmacist behavior; those require external validation and are reported separately below.
 
 ## A. Demo blockers
 
-**P0: None observed after the two complete rehearsals and controlled checks.** The strength guard is verified. The fixed-row-count review limitation does not block the verified fixture or this week’s controlled demo. No native Paddle crash occurred; this does not resolve the previously reported historical crash cause.
+**P0: None observed after two post-change full rehearsals and the controlled row-removal check.** Add/remove review, strength protection, pharmacy matching, quote acceptance and fulfillment all passed. No native Paddle crash occurred; that does not resolve the previously reported historical crash cause.
 
 Conditional presentation risk: existing Tailwind/font network assets must load. A screenshot capture previously waited on a font; final evidence captured the actual rendered page without waiting for font downloads. The offline screenshot backup avoids this dependency. A fully offline live application was not established.
 
 ## B. MVP requirement gaps
 
-Patient registration -> real OCR -> review -> confirmation -> approved pharmacy -> quote -> acceptance -> fulfillment -> history all worked. Supplemental administrator, delivery and staff-review behavior also ran. The 650 mg countercase now returns an explicit review flag and suppresses conflicting reference metadata. An independently assessed clinical reference dataset has not been established.
+Patient registration -> real OCR -> add/edit/remove review -> confirmation -> approved pharmacy -> quote -> acceptance -> fulfillment -> history all worked. Add was exercised in the real-OCR flow with a source-supported line explicitly re-entered as patient-entered; removal used a separate controlled OCR-shaped row and is labeled accordingly. Supplemental administrator, delivery and staff-review behavior also ran in the prior release baseline. The 650 mg countercase still returns an explicit review flag and suppresses conflicting reference metadata. An independently assessed clinical reference dataset has not been established.
 
 Expected behavior is strength-consistent reference information or an explicit conflict warning. The fix preserves OCR dosage, removes contradictory composition/class/substitute metadata and insight, flags review, and prevents details, PDF, alternatives or edited records from restoring it. A real synthetic 650 mg OCR case passed through confirmation/details, and unit cases cover equivalent mass units plus ambiguous compounds/concentrations. It is no longer an open strength-conflict defect.
 
-The PRD and patient review copy invite correction of missing content. For now, patient and staff editors only modify the existing extracted rows; the JSON handlers reject a different number of rows. Patients cannot add a dropped medicine or remove a spurious one. On a source that needs this, users must upload a clearer copy or seek professional help. This is a genuine MVP gap, even though the controlled one-line demonstration works.
+The review gap identified in the prior baseline is closed. Patients can add a blank row with no inferred clinical values, remove an extracted row, save an empty draft safely, and confirm a nonempty reviewed list. Server-side cleaning maps existing rows by stable source index, labels new rows as patient-entered, strips client-supplied marketplace fields, and retains original extraction/raw text/version history. Tests and browser evidence show only confirmed rows propagate to details, PDF and marketplace. The live one-line fixture did not naturally contain a missed or spurious medicine; false-positive removal was deliberately seeded and is not represented as OCR evidence.
 
 ## C. Known technical limitations and incomplete verification
 
@@ -77,8 +77,7 @@ Every item here includes expected/actual behavior, evidence, impact, presentatio
 
 | Capability/status | Expected and actual behavior | Evidence | User impact / demo blocker | Smallest appropriate response |
 | --- | --- | --- | --- | --- |
-| P1: OCR latency, COMPLETE AND VERIFIED with a measured limit | A review should complete within the planned segment. Observed 49.393/40.541 seconds including refresh/back/forward; tens of seconds remain necessary. | `results.json` A/B timings. | Audience wait; not a blocker within the revised segment. | Warm before presenting, budget about a minute, use backup if the allotted segment expires. No model/version change justified. |
-| P1: Patient cannot fix the medicine row count, PARTIALLY IMPLEMENTED | The UI says to fix missing content, but only edits existing rows; server draft/confirmation require the same row count. | `patient_review.html`, `web.py` handlers, and the captured review UI. | A missed or spurious OCR line cannot be repaired in place. It did not occur in the clear demo fixture. | Add/removal controls and permit 1–50 reviewed rows in both draft and confirmation; preserve original extraction, audit versions and ownership checks, with focused regressions. |
+| P1: OCR latency, COMPLETE AND VERIFIED with a measured limit | Review took 43.370 s (A) and 34.103 s (B), including upload, queue wait, real OCR, fallback structuring and browser processing refresh/back/forward checks. | `results.json` A/B timings and real OCR records. | Audience wait; not a blocker in the revised segment. | Preflight/warm the local app, budget 45-60 seconds, and use the backup if the allotted segment expires. No model/version change is justified. |
 | P1: Live UI has a known network dependency; offline live styling is unverified | Current pages request Tailwind CDN/Google fonts. Online captures worked; offline live styling was not tested or established. The separate offline screenshot fallback was verified. | Templates; earlier font-wait failure; final real screenshots and backup check. | Network loss can affect layout. Conditional blocker if presenting without usable assets. | Pre-open/check pages and keep local backup; vendor existing assets only if offline live operation becomes a requirement. |
 | P2: Broad header extraction, PARTIALLY IMPLEMENTED capability outside essential marketplace identity | Patient/doctor/date fields exist; this printed fixture's header metadata remained `N/A` while medicine extraction succeeded. | Actual OCR snapshots in `A-ocr-history.json`/`B-ocr-history.json`. | Informational headers can be missing. Account ownership still uses authenticated identity. Not a demo blocker. | State the limitation; do not infer identity from OCR. Extend parsing only with a representative failing fixture if required. |
 | P2: Exact inventory naming, COMPLETE AND VERIFIED with a limit | Matching uses exact normalized medicine names, not name-plus-strength equivalence. The name required human normalization from Paracetamol to Paracetamol 500. | Original OCR vs patient-edited order snapshot; `marketplace.py`. | Availability may be missed with different labels. Not a blocker after honest source review. | Maintain exact supported inventory names and show the correction explicitly. Do not introduce automatic substitutions. |
@@ -93,19 +92,19 @@ All values below are current measurements, not reused release benchmarks.
 
 | Operation | Rehearsal A | Rehearsal B |
 | --- | --- | --- |
-| Upload to review, including processing navigation checks | 49.393 s | 40.541 s |
-| Warm details page navigation | 286 ms | 222 ms |
-| Pharmacy discovery to visible result | 128 ms | 101 ms |
-| Quote request to requested order page | 419 ms | 334 ms |
-| Quote submit to quoted page | 290 ms | 372 ms |
-| Acceptance to accepted page | 283 ms | 282 ms |
-| Order history page load | 175 ms | 143 ms |
-| PDF response | 150 ms | 77 ms |
-| Automated full rehearsal, excluding initial server startup | 79.006 s | 58.377 s |
+| Upload to review, including POST-to-review and processing refresh/back/forward checks | 43.370 s | 34.103 s |
+| Warm details page navigation | 166 ms | 199 ms |
+| Pharmacy discovery to visible result | 91 ms | 105 ms |
+| Quote request to requested order page | 325 ms | 243 ms |
+| Quote submit to quoted page | 214 ms | 218 ms |
+| Acceptance to accepted page | 261 ms | 236 ms |
+| Order history page load | 140 ms | 117 ms |
+| PDF response | 86 ms | 68 ms |
+| Automated full rehearsal after server readiness | 64.344 s | 50.533 s |
 
-First liveness: 3.621 s after process launch. OCR ready: 16.484 s after launch. During initialization, recorded liveness polls ranged from 2 to 320 ms. A separate cold details response measured 579 ms, warm 9 ms; those HTTP timings exclude browser assets.
+First liveness was 3.613 s after process launch; OCR became ready after 18.959 s. A separate warm real-OCR strength countercase took 29.433 s. Liveness remained responsive during OCR initialization. A/B upload timers begin at the upload click, end when the reviewed page returns after refresh/back/forward, and include queue wait, OCR and fallback structuring. OCR warmup ran concurrently with browser setup; its exact overlap with A upload is not separately timestamped, so A may include any remaining initialization. B used the warm runtime.
 
-Historical 17.3-second upload-to-review and 1.06-second cold/217-ms warm details remain reference observations, not thresholds. Current OCR timing uses a newly generated 1200x800 fixture and includes refresh/back/forward checks, so it is not a controlled same-fixture performance comparison. The longer wait is explicitly budgeted rather than described as improved. No cause has been isolated as a product regression, and no broad OCR/index optimization or package change was undertaken.
+Historical 17.3-second upload-to-review and 1.06-second cold/217-ms warm details are machine-specific observations, not thresholds. The final timer starts at upload click and ends at the persisted review page after refresh/back/forward; it includes queue wait, real OCR and fallback structuring. A and B use the same timer boundaries, but A may overlap with remaining OCR warmup while B uses a warm reader. The longer current wait is explicitly budgeted, not described as an improvement. No meaningful regression was isolated, so no model/index optimization or package change was made.
 
 ## D. Deferred features
 
@@ -122,16 +121,15 @@ Real pharmacy onboarding/licence verification, a qualified clinical evaluation w
 This is a ranked follow-up list, not a new development roadmap:
 
 1. **EXTERNAL VALIDATION:** obtain qualified clinical and operational evaluation before any real-patient use; restrict current operation to synthetic demonstrations.
-2. **P1:** finish patient add/remove-row review so missing/spurious OCR lines can be corrected without discarding the separate original extraction.
-3. **P1:** preflight the actual projector and network assets, keep the eight-screen offline backup available, and use the measured OCR budget.
-4. **P2:** if representative user evidence requires it, address exact-label friction and reference/header coverage with failing fixtures and narrow regression tests.
-5. **P2 / EXTERNAL VALIDATION:** rehearse OIDC, PostgreSQL recovery, screen-reader and real staff workflows before making claims about those modes.
-6. **OUT OF SCOPE:** consider deferred commerce/logistics features only after an explicit scope decision.
+2. **P1:** preflight the actual projector and network assets, keep the eight-screen offline backup available, and use the measured OCR budget.
+3. **P2:** if later evidence shows user value, address exact-label friction and reference/header coverage with failing fixtures and narrow regression tests.
+4. **P2 / EXTERNAL VALIDATION:** rehearse OIDC, PostgreSQL recovery, screen-reader and real staff workflows before making claims about those modes.
+5. **OUT OF SCOPE:** consider deferred commerce/logistics features only after an explicit scope decision.
 
 ## Changes and quality gates
 
-Product code now includes the verified reference-strength guard. OCR model selection, dependency pins, indexes and the released tag remain unchanged. The presentation setup reuses the guarded synthetic setup/serve/reset utility. The old seed script is reused for the approved pharmacy and prices; no OCR or order result is seeded or rewritten for the demonstration.
+Product code now includes source-indexed patient add/remove review, patient-entered provenance and the verified reference-strength guard. OCR model versions, package pins, medicine indexes and the released tag are unchanged. The primary OCR/order path used the guarded synthetic setup and exact-name pharmacy seed; only the separate removal check seeded an OCR-shaped false positive, and no order state was seeded or rewritten. Runtime evidence and credentials remain ignored local files.
 
-Final gates: 218 pytest, golden 10/10, accessibility 10/10, Ruff and compilation passed, fresh Alembic head `0002_marketplace`. A report-PDF regression now verifies mismatched manufacturer/substitute claims are omitted and the strength-warning text is present. Two fresh real-browser pickup runs and a third real-OCR reference-conflict review/details run passed. The single non-failing Starlette TestClient deprecation warning remains. The patient row-count limitation is documented and not repaired in this turn. Screenshots, databases, passwords, source fixtures, OCR caches and logs remain only in ignored runtime directories.
+Final gates: 220 pytest passed, golden regression 10/10, accessibility 10/10, Ruff, compilation, git diff check, and fresh Alembic head `0002_marketplace`. Two post-change real-browser full flows passed with totals of 5000 paise and stock 20 -> 18; a separate Chromium removal case passed; the 650 mg real OCR countercase passed. The focused PDF regression confirms the patient-entered verification note is present. The only test warning is the existing non-failing Starlette TestClient deprecation.
 
-Commit identification is available with `git log -1 --oneline` on the presentation branch and is reported with delivery; the release tag still identifies the original baseline.
+The focused presentation-readiness commit and final working tree are reported with delivery; the release tag still identifies the original baseline.

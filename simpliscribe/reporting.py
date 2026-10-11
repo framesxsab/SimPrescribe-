@@ -333,6 +333,8 @@ def build_pdf_report(analysis: dict[str, Any], app_name: str) -> bytes:
         )
 
         medication_card: list[Any] = [med_header, Spacer(1, 4), direction_table]
+        if med.get("patient_entered"):
+            medication_card.extend([Spacer(1, 4), paragraph("Patient-entered line. A pharmacist must verify it against the original prescription.", warning_style)])
         if requires_review:
             review_text = " ".join(f"{position}. {reason}" for position, reason in enumerate(review_reasons, start=1)) or "Confirm this medication against the original prescription."
             medication_card.extend([Spacer(1, 4), paragraph(f"Needs review: {review_text}", warning_style)])

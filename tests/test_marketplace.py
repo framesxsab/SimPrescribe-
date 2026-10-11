@@ -189,6 +189,7 @@ def test_patient_corrections_preserve_original_medication_version():
     stored = get_analysis_record(analysis_id, patient["id"])
     assert stored["original_medications"][0]["name"] == "Paracetmol"
     assert stored["medications"][0]["name"] == "Paracetamol"
+    assert not stored["medications"][0].get("patient_entered", False)
     assert stored["patient_review_versions"][0]["medications"][0]["name"] == "Paracetmol"
 
 
@@ -240,6 +241,76 @@ def test_patient_draft_survives_refresh_without_changing_original():
     assert stored["medications"][0]["frequency"] == "N/A"
     assert stored["patient_draft_medications"][0]["frequency"] == "once daily"
     assert len(stored["patient_draft_versions"]) == 1
+
+
+def test_seeded_ocr_shaped_review_can_remove_false_positive_add_manual_line_and_empty_safely():
+    """This seeded OCR-shaped record only exercises false-positive row removal and row editing."""
+    patient = account("patient")
+    analysis_id = str(uuid.uuid4())
+    original = {"name": "Paracetamol 500", "dosage": "500 mg", "frequency": "once daily", "duration": "5 days", "type": "Tablet"}
+    false_positive = {"name": "NotInSource 90", "dosage": "90 mg", "frequency": "once daily", "duration": "3 days", "type": "Tablet", "requires_review": True}
+    originals = [false_positive, original]
+    append_history({
+        "id": analysis_id, "created_at": datetime.now(timezone.utc).isoformat(),
+        "filename": "synthetic-ocr-shaped-row-removal-test.png",
+        "raw_text": "TEST FIXTURE ONLY: source contains Paracetamol 500 mg once daily. OCR-shaped list also contains NotInSource 90, which the source does not contain.",
+        "prescription_state": "review_required", "patient_review_status": "needs_review",
+        "medications": originals, "original_medications": originals,
+    }, owner_id=patient["id"])
+    client = login_client(patient)
+    page = client.get(f"/details/{analysis_id}")
+    token = page.text.split("'X-CSRF-Token':'", 1)[1].split("'", 1)[0]
+    review_url = f"/api/analyses/{analysis_id}/patient-draft"
+    added = {"name": "Amoxycillin 500", "dosage": "500 mg", "type": "Capsule", "frequency": "twice daily", "duration": "5 days", "source_index": None}
+    added_rows = [{**false_positive, "source_index": 0}, {**original, "source_index": 1}, added]
+
+    response = client.get(f"/details/{analysis_id}")
+    assert response.status_code == 200
+    assert 'id="add-medicine"' in response.text and 'data-remove-medicine' in response.text
+    saved_add = client.patch(review_url, headers={"X-CSRF-Token": token}, json={"medications": added_rows})
+    assert saved_add.status_code == 200
+    draft = get_analysis_record(analysis_id, patient["id"])
+    assert len(draft["patient_draft_medications"]) == 3
+    assert draft["patient_draft_medications"][2]["patient_entered"] is True
+    assert draft["patient_draft_medications"][2]["requires_review"] is True
+    assert draft["patient_draft_medications"][2]["dosage"] == "500 mg"
+    assert draft["original_medications"] == originals
+    refreshed = client.get(f"/details/{analysis_id}")
+    assert "This is a patient-entered line, not OCR-verified" in refreshed.text
+    assert 'value="Amoxycillin 500"' in refreshed.text
+
+    removed_rows = [{**original, "source_index": 1}, added]
+    saved_remove = client.patch(review_url, headers={"X-CSRF-Token": token}, json={"medications": removed_rows})
+    assert saved_remove.status_code == 200
+    after_remove = client.get(f"/details/{analysis_id}")
+    assert 'value="NotInSource 90"' not in after_remove.text
+    persisted = get_analysis_record(analysis_id, patient["id"])
+    assert [row.get("source_index") for row in persisted["patient_draft_medications"]] == [1, None]
+    assert persisted["patient_draft_medications"][0]["name"] == "Paracetamol 500"
+    assert persisted["original_medications"] == originals
+    assert persisted["raw_text"].startswith("TEST FIXTURE ONLY:")
+    assert len(persisted["patient_draft_versions"]) == 2
+
+    empty = client.patch(review_url, headers={"X-CSRF-Token": token}, json={"medications": []})
+    assert empty.status_code == 200
+    empty_page = client.get(f"/details/{analysis_id}")
+    assert "No medicine lines remain in this draft" in empty_page.text
+    assert 'id="confirm"' in empty_page.text and 'id="confirm" class="rounded-lg bg-teal-700 px-6 py-3 font-bold text-white disabled:opacity-50" disabled>' in empty_page.text
+    assert client.patch(f"/api/analyses/{analysis_id}/patient-review", headers={"X-CSRF-Token": token}, json={"status": "corrected", "medications": []}).status_code == 422
+    assert get_analysis_record(analysis_id, patient["id"])["prescription_state"] == "review_required"
+
+    confirmed = client.patch(f"/api/analyses/{analysis_id}/patient-review", headers={"X-CSRF-Token": token}, json={"status": "corrected", "medications": removed_rows})
+    assert confirmed.status_code == 200
+    final = get_analysis_record(analysis_id, patient["id"])
+    assert [row["name"] for row in final["medications"]] == ["Paracetamol 500", "Amoxycillin 500"]
+    assert final["medications"][1]["patient_entered"] is True
+    assert final["medications"][1]["requires_review"] is True
+    assert "price_paise" not in final["medications"][1]
+    assert final["original_medications"] == originals
+    assert final["raw_text"].startswith("TEST FIXTURE ONLY:")
+    assert final["patient_review_versions"][-1]["medications"] == originals
+    confirmed_page = client.get(f"/details/{analysis_id}")
+    assert "Patient-entered, not OCR-verified" in confirmed_page.text
 
 
 def test_stale_processing_refresh_becomes_recoverable_without_new_analysis():
