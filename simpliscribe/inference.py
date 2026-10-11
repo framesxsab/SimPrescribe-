@@ -3,6 +3,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
+from decimal import Decimal
 from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
@@ -415,6 +416,8 @@ def hydrate_medication_references(medications: list[dict[str, Any]]) -> list[dic
     for medication in medications:
         match = find_medicine_match(str(medication.get("name") or ""))
         entry = match.entry if match else None
+        if reject_conflicting_references(medication, entry):
+            continue
         if entry is not None and optional_index is not None:
             try:
                 optional = optional_index.lookup(normalize_text(entry.name))
@@ -709,6 +712,46 @@ def dataset_payload(entry: MedicineEntry | None, match: MedicineMatch | None = N
     }
 
 
+REFERENCE_STRENGTH_REVIEW_REASON = "Dataset reference strength could not be verified against this prescription. Check the original with a pharmacist."
+
+
+def reject_conflicting_references(medication: dict[str, Any], entry: MedicineEntry | None = None) -> bool:
+    strength_pattern = r"(\d+(?:\.\d+)?)\s*(mcg|mg|g)\b"
+    prescribed = re.fullmatch(strength_pattern, str(medication.get("dosage") or "").strip(), flags=re.IGNORECASE)
+    conflict = False
+    verified = False
+    if prescribed:
+        scales = {"g": Decimal(1000), "mg": Decimal(1), "mcg": Decimal("0.001")}
+        amount = Decimal(prescribed[1]) * scales[prescribed[2].lower()]
+        for composition in (str(medication.get("composition") or ""), entry.composition if entry else ""):
+            strengths = re.findall(strength_pattern, composition, flags=re.IGNORECASE)
+            if not strengths and "%" not in composition:
+                continue
+            # Multiple ingredients and concentrations do not establish dose equivalence.
+            ambiguous = len(strengths) != 1 or "%" in composition or re.search(r"(?:mcg|mg|g)\s*\)?\s*(?:/|per\b)|\d+(?:\.\d+)?\s*(?:ml|l)\b", composition, flags=re.IGNORECASE)
+            if ambiguous or Decimal(strengths[0][0]) * scales[strengths[0][1].lower()] != amount:
+                conflict = True
+            else:
+                verified = True
+    reasons = list(medication.get("review_reasons") or [])
+    if conflict or (medication.get("reference_strength_conflict") and not verified):
+        medication.update(dataset_payload(None, include_optional=False))
+        medication["insight"] = build_insight(None, str(medication.get("frequency") or "Refer to prescription"), str(medication.get("duration") or "N/A"), str(medication.get("type") or "Medication"))
+        medication["web_alternatives"] = []
+        medication.pop("alternatives_lookup", None)
+        medication.pop("alternatives_status", None)
+        medication["reference_strength_conflict"] = True
+        if REFERENCE_STRENGTH_REVIEW_REASON not in reasons:
+            reasons.append(REFERENCE_STRENGTH_REVIEW_REASON)
+        medication["review_reasons"] = reasons
+        medication["requires_review"] = True
+        return True
+    if verified and medication.pop("reference_strength_conflict", False):
+        medication["review_reasons"] = [reason for reason in reasons if reason != REFERENCE_STRENGTH_REVIEW_REASON]
+        medication["requires_review"] = bool(medication["review_reasons"])
+    return False
+
+
 def normalize_medication_type(value: str, entry: MedicineEntry | None = None) -> str:
     normalized = normalize_text(value)
     type_map = {
@@ -867,6 +910,7 @@ def build_medication_record(
     payload["requires_review"] = bool(review_reasons)
     payload["review_reasons"] = review_reasons
     payload.update(dataset_payload(entry, match, include_optional=include_optional))
+    reject_conflicting_references(payload, entry)
     return payload
 
 

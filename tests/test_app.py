@@ -889,14 +889,18 @@ def test_report_download_pdf_contains_expected_content():
 
         document = fitz.open(stream=response.content, filetype="pdf")
         extracted_text = "\n".join(page.get_text() for page in document)
+        normalized_text = " ".join(extracted_text.split())
 
         assert "Prescription Analysis Report" in extracted_text
         assert "Ananya Sharma" in extracted_text
         assert "Dr. Meera Rao" in extracted_text
         assert "87%" in extracted_text
         assert "Paracetamol" in extracted_text
-        assert "ABC Pharma" in extracted_text
-        assert "Use as directed." in extracted_text
+        assert "ABC Pharma" not in extracted_text
+        assert "Dataset reference strength could not be verified against this prescription." in normalized_text
+        assert "Dolo 650" not in extracted_text
+        assert "Take once daily for 5 days." in normalized_text
+        assert "Contains Paracetamol (500mg)" not in normalized_text
         assert "Paracetamol 650 tab od 5 days" in extracted_text
         assert "Needs review" in extracted_text
         assert "PRIOR REVIEW STATES" in extracted_text.upper()

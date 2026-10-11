@@ -16,7 +16,7 @@ from fastapi import File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from .config import settings
-from .inference import hydrate_medication_references, structure_medications
+from .inference import hydrate_medication_references, reject_conflicting_references, structure_medications
 from .ocr import extract_ocr_result, get_ocr_state, ocr_analysis_id, validate_document
 from .reporting import build_pdf_report
 from .retrieval import get_vector_cache
@@ -630,6 +630,8 @@ async def review_analysis(request: Request, analysis_id: str, payload: dict[str,
             for field in allowed:
                 if field in correction:
                     analysis["medications"][index][field] = str(correction[field]).strip()[:500]
+    for medication in analysis.get("medications") or []:
+        reject_conflicting_references(medication)
     analysis["review_status"] = status
     analysis["reviewed_at"] = utc_now_iso()
     analysis["reviewed_by"] = owner
@@ -679,6 +681,7 @@ async def patient_review_analysis(request: Request, analysis_id: str, payload: d
         for field in allowed:
             if field in medication:
                 current[field] = str(medication[field]).strip()[:500]
+        reject_conflicting_references(current)
         cleaned.append(current)
     analysis.setdefault("original_medications", deepcopy(analysis.get("medications") or []))
     versions = list(analysis.get("patient_review_versions") or [])

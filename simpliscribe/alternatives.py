@@ -337,6 +337,8 @@ def _lookup_status(*, local: list[str], web: list[dict[str, str]] | None, ran_we
 
 def attach_alternative_candidates(payload: dict[str, Any], *, allow_web: bool = True) -> dict[str, Any]:
     """Attach local dataset peers always, then optional model/web candidates when those are absent."""
+    if payload.get("reference_strength_conflict"):
+        return payload
     existing = payload.get("substitutes") if isinstance(payload.get("substitutes"), list) else []
     local = dataset_reference_candidates(str(payload.get("name") or ""), existing)
     web: list[dict[str, str]] = []
