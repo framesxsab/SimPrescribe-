@@ -70,7 +70,7 @@ def test_old_record_hydration_cannot_restore_conflicting_references(monkeypatch)
         def lookup(self, name):
             pytest.fail("Conflicting strength must not load optional references")
 
-    monkeypatch.setattr("simpliscribe.optional_reference_index.load_current_index", lambda: UnexpectedIndex())
+    monkeypatch.setattr("simpliscribe.lexicon_index.load_current_optional_index", lambda: UnexpectedIndex())
     for _ in range(2):
         inference.hydrate_medication_references([medication])
     assert medication["dosage"] == "650 mg"

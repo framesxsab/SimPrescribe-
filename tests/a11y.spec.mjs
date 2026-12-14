@@ -58,7 +58,7 @@ for (const [name, path] of routes) {
       ).count();
       expect(availableReferenceCount + unavailableReferenceCount).toBe(1);
       const visibleText = await page.locator("body").innerText();
-      expect(visibleText).not.toMatch(/Traceback|optional_reference_index\.sqlite|[A-Z]:\\Users\\/i);
+      expect(visibleText).not.toMatch(/Traceback|[A-Z]:\\Users\\/i);
     } else {
       response = await page.goto(baseUrl + path, { waitUntil: "domcontentloaded" });
     }

@@ -376,10 +376,10 @@ def _merge_optional_reference_fields(
 
 
 def load_optional_reference_fields(medicine_name: str) -> dict[str, Any] | None:
-    from .optional_reference_index import load_current_index
+    from .lexicon_index import load_current_optional_index
 
     try:
-        index = load_current_index()
+        index = load_current_optional_index()
         if index is None:
             _warn_optional_reference_unavailable()
             return None
@@ -402,10 +402,10 @@ def hydrate_medicine_entry(entry: MedicineEntry | None) -> MedicineEntry | None:
 
 
 def hydrate_medication_references(medications: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    from .optional_reference_index import load_current_index
+    from .lexicon_index import load_current_optional_index
 
     try:
-        optional_index = load_current_index()
+        optional_index = load_current_optional_index()
     except Exception:
         optional_index = None
     references_unavailable = optional_index is None

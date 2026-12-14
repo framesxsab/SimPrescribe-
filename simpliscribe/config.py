@@ -32,8 +32,8 @@ class Settings:
     retention_days: int = int(os.environ.get("RETENTION_DAYS", "30"))
     session_max_age_seconds: int = int(os.environ.get("SESSION_MAX_AGE_SECONDS", "28800"))
     session_https_only: bool = os.environ.get("SESSION_HTTPS_ONLY", "").strip().lower() in {"1", "true", "yes", "on"}
-    india_medicine_dataset: Path = BASE_DIR / "A_Z_medicines_dataset_of_India.csv"
-    medicine_database_dataset: Path = BASE_DIR / "all_medicine databased.csv"
+    india_medicine_dataset: Path = BASE_DIR / "data" / "A_Z_medicines_dataset_of_India.csv"
+    medicine_database_dataset: Path = BASE_DIR / "data" / "medicine_database.csv"
     max_upload_mb: int = int(os.environ.get("MAX_UPLOAD_MB", "10"))
     max_pdf_pages: int = int(os.environ.get("MAX_PDF_PAGES", "10"))
     max_image_pixels: int = int(os.environ.get("MAX_IMAGE_PIXELS", "40000000"))

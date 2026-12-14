@@ -53,13 +53,13 @@ include = ["simpliscribe*", "scripts*"]
 namespaces = true
 
 [tool.setuptools.data-files]
-"." = [".env.example", "LICENSE", "THIRD_PARTY_NOTICES.md", "alembic.ini", "A_Z_medicines_dataset_of_India.csv", "all_medicine databased.csv"]
+"." = [".env.example", "LICENSE", "THIRD_PARTY_NOTICES.md", "alembic.ini"]
 "templates" = ["templates/*.html"]
 "templates/partials" = ["templates/partials/*.html"]
 "static" = ["static/*.css", "static/*.js", "static/*.svg"]
 "alembic" = ["alembic/env.py", "alembic/script.py.mako"]
 "alembic/versions" = ["alembic/versions/*.py"]
-"data" = ["data/benchmark_cases.sample.json", "data/golden_cases.v1.json"]
+"data" = ["data/benchmark_cases.sample.json", "data/golden_cases.v1.json", "data/A_Z_medicines_dataset_of_India.csv", "data/medicine_database.csv"]
 
 [tool.ruff]
 target-version = "py311"
