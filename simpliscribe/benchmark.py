@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -18,121 +17,10 @@ DEFAULT_GOLDEN_CASES = settings.data_dir / "golden_cases.v1.json"
 DEFAULT_BENCHMARK_OUTPUT_DIR = settings.data_dir / "benchmark_runs"
 SUPPORTED_SCHEMA_VERSIONS = {"1.0"}
 SCORABLE_FIELDS = ("name", "type", "dosage", "frequency", "duration")
-SUPPORTED_PARQUET_SUFFIXES = {".parquet"}
-
-PARQUET_SECTION_PATTERN = re.compile(r"medications:\s*(.*?)(?:\s*signature:|$)", flags=re.IGNORECASE)
-PARQUET_PART_DELIMITER = re.compile(r"\s+-\s+")
-DOSAGE_PATTERN = re.compile(
-    r"(?P<dosage>\d+(?:\.\d+)?(?:\s*/\s*\d+(?:\.\d+)?)?(?:\s*(?:mg|ml|mcg|g|iu|units))(?:\s*/\s*\d+(?:\.\d+)?\s*(?:mg|ml|mcg|g|iu|units))?)$",
-    flags=re.IGNORECASE,
-)
-
-PARQUET_FREQUENCY_MAP = {
-    "take once daily": "once daily",
-    "take twice daily": "twice daily",
-    "every 12 hours": "twice daily",
-    "every 8 hours": "three times daily",
-    "at bedtime": "at bedtime",
-    "as needed for pain": "as needed",
-    "as directed": "Refer to prescription",
-    "after meals": "Refer to prescription",
-    "before meals": "Refer to prescription",
-    "with food": "Refer to prescription",
-}
 
 
 def normalize_for_score(value: Any) -> str:
     return " ".join(str(value or "").strip().lower().split())
-
-
-def normalize_ground_truth_text(raw_text: str) -> str:
-    cleaned = str(raw_text or "").replace("<s_ocr>", "").replace("</s>", "")
-    return re.sub(r"\s+", " ", cleaned).strip()
-
-
-def extract_medication_section(raw_text: str) -> str:
-    match = PARQUET_SECTION_PATTERN.search(raw_text)
-    if not match:
-        return ""
-    return match.group(1).strip()
-
-
-def split_medication_parts(medication_section: str) -> list[str]:
-    normalized_section = re.sub(r"^\s*-\s*", "", medication_section.strip())
-    if not normalized_section:
-        return []
-    return [part.strip() for part in PARQUET_PART_DELIMITER.split(normalized_section) if part.strip()]
-
-
-def parse_medication_line(line: str) -> tuple[str, str]:
-    normalized_line = re.sub(r"\s+", " ", line.strip())
-    match = DOSAGE_PATTERN.search(normalized_line)
-    if not match:
-        return normalized_line, ""
-
-    name = normalized_line[:match.start()].strip()
-    dosage = re.sub(r"\s+", " ", match.group("dosage")).strip()
-    return name.title(), dosage
-
-
-def normalize_instruction(instruction: str) -> str:
-    normalized = normalize_for_score(instruction)
-    return PARQUET_FREQUENCY_MAP.get(normalized, "Refer to prescription")
-
-
-def parquet_ground_truth_to_case(raw_text: str, case_id: str, label: str) -> dict[str, Any]:
-    normalized_text = normalize_ground_truth_text(raw_text)
-    medication_section = extract_medication_section(normalized_text)
-    parts = split_medication_parts(medication_section)
-
-    if not parts:
-        raise ValueError(f"Parquet benchmark row {case_id} does not contain a parseable medications section.")
-
-    raw_lines: list[str] = []
-    expected_medications: list[dict[str, Any]] = []
-    index = 0
-    while index < len(parts):
-        medication_line = parts[index]
-        instruction = parts[index + 1] if index + 1 < len(parts) else ""
-        name, dosage = parse_medication_line(medication_line)
-        raw_lines.append(f"{medication_line} {instruction}".strip())
-        expected_medications.append(
-            {
-                "name": name,
-                "type": "",
-                "dosage": dosage,
-                "frequency": normalize_instruction(instruction),
-                "duration": "N/A",
-            }
-        )
-        index += 2
-
-    return {
-        "id": case_id,
-        "label": label,
-        "raw_text": "\n".join(raw_lines),
-        "expected_medications": expected_medications,
-    }
-
-
-def load_parquet_cases(cases_path: Path, limit: int | None = None) -> list[dict[str, Any]]:
-    try:
-        import pandas as pd
-    except ImportError as exc:
-        raise RuntimeError("Parquet benchmark input requires pandas and pyarrow installed.") from exc
-
-    dataframe = pd.read_parquet(cases_path)
-    if "ground_truth" not in dataframe.columns:
-        raise ValueError("Parquet benchmark input must contain a ground_truth column.")
-
-    cases: list[dict[str, Any]] = []
-    for row_index, row in enumerate(dataframe.itertuples(index=False), start=1):
-        if limit is not None and len(cases) >= limit:
-            break
-        case_id = f"{cases_path.stem}-{row_index}"
-        label = f"{cases_path.stem} row {row_index}"
-        cases.append(parquet_ground_truth_to_case(getattr(row, "ground_truth", ""), case_id, label))
-    return cases
 
 
 @dataclass
@@ -157,9 +45,6 @@ class CaseScore:
 
 
 def load_case_bundle(cases_path: Path, limit: int | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    if cases_path.suffix.lower() in SUPPORTED_PARQUET_SUFFIXES:
-        return {"schema_version": "legacy", "dataset": cases_path.stem}, load_parquet_cases(cases_path, limit=limit)
-
     payload = json.loads(cases_path.read_text(encoding="utf-8"))
     metadata: dict[str, Any] = {"schema_version": "legacy", "dataset": cases_path.stem}
     if isinstance(payload, dict):

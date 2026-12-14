@@ -30,7 +30,6 @@ dev = [
     "pytest==9.0.2",
     "pytest-cov==7.0.0",
     "ruff==0.12.12",
-    "pyarrow==23.0.1",
 ]
 postgres = [
     "psycopg[binary]>=3.1.0",
@@ -65,7 +64,7 @@ namespaces = true
 "static" = ["static/*.css", "static/*.js", "static/*.svg"]
 "alembic" = ["alembic/env.py", "alembic/script.py.mako"]
 "alembic/versions" = ["alembic/versions/*.py"]
-"data" = ["data/benchmark_cases.sample.json", "data/golden_cases.v1.json", "data/golden_cases.clinician.v1.json"]
+"data" = ["data/benchmark_cases.sample.json", "data/golden_cases.v1.json"]
 
 [tool.ruff]
 target-version = "py311"

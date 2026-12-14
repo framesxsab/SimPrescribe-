@@ -14,6 +14,7 @@ test-results/
 tmp/
 tmp/ocr-cache/
 .venv/
+.venv*/
 .venv-windows*/
 /build/
 /dist/
@@ -30,6 +31,7 @@ data/analysis_history.json
 data/*.db
 data/*.db-shm
 data/*.db-wal
+data/*.sqbpro
 data/medicine_lexicon.sqlite
 data/medicine_lexicon.sqlite-shm
 data/medicine_lexicon.sqlite-wal

@@ -3,7 +3,6 @@ alembic==1.19.1
 huggingface_hub==1.6.0
 httpx==0.28.1
 Jinja2==3.1.6
-pandas==3.0.1
 numpy==2.4.6
 opencv-contrib-python==4.10.0.84
 paddleocr==3.4.0
