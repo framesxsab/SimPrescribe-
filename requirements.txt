@@ -3,9 +3,8 @@ alembic==1.19.1
 httpx==0.28.1
 Jinja2==3.1.6
 opencv-contrib-python==4.10.0.84
-paddleocr==3.4.0
-paddlepaddle==3.2.2
-paddlex==3.4.3
+onnxruntime==1.24.4
+rapidocr==3.10.1
 Pillow==12.1.1
 PyMuPDF==1.27.2
 python-dotenv==1.2.2

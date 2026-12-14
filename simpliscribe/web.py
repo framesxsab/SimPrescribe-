@@ -339,7 +339,7 @@ async def retry_processing(request: Request, analysis_id: str, *, allow_uploaded
         if not record.get("raw_text"):
             if source_path is None:
                 raise FileNotFoundError("Protected source is unavailable")
-            with timed_stage(analysis_id, "ocr_retry", "paddle"):
+            with timed_stage(analysis_id, "ocr_retry", "rapidocr"):
                 token = ocr_analysis_id.set(analysis_id)
                 try:
                     ocr_result = await asyncio.to_thread(extract_ocr_result, source_path)
@@ -348,6 +348,7 @@ async def retry_processing(request: Request, analysis_id: str, *, allow_uploaded
             ocr_warnings = list(getattr(ocr_result, "warnings", ()) or ())
             record["raw_text"] = ocr_result.text
             record["ocr_confidence"] = ocr_result.confidence
+            record["ocr_engine"] = getattr(ocr_result, "ocr_engine", "rapidocr-ppocrv6")
             record["ocr_lines"] = [
                 line.to_dict() if hasattr(line, "to_dict") else {
                     "line_index": idx,
@@ -419,6 +420,7 @@ async def retry_processing(request: Request, analysis_id: str, *, allow_uploaded
         pipeline_meta = {
             **(parsed.get("pipeline") or {}),
             "ocr_confidence": record.get("ocr_confidence"),
+            "ocr_engine": record.get("ocr_engine") or "rapidocr-ppocrv6",
             "human_review_required": True,
         }
         if record.get("image_quality") is not None:

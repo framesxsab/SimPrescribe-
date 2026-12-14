@@ -31,20 +31,29 @@ def csrf_for(test_client) -> str:
     return match.group(1) if match else ""
 
 
-def test_ocr_disables_mkldnn_for_cpu_compatibility(monkeypatch):
+def test_ocr_configures_rapidocr_ppocrv6_and_cache_dir(monkeypatch, tmp_path):
     captured: dict[str, object] = {}
 
-    class FakePaddleOCR:
-        def __init__(self, **kwargs):
-            captured.update(kwargs)
+    class FakeRapidOCR:
+        def __init__(self, params=None):
+            captured.update(params or {})
+
+    class FakeEnum:
+        PPOCRV6 = "PP-OCRv6"
 
     monkeypatch.setattr(ocr, "_ocr_reader", None)
-    monkeypatch.setitem(sys.modules, "paddleocr", SimpleNamespace(PaddleOCR=FakePaddleOCR))
+    monkeypatch.setattr(
+        "simpliscribe.ocr.settings",
+        SimpleNamespace(ocr_cache_dir=tmp_path, ocr_preprocess_enabled=True, ocr_language="en", ocr_use_gpu=False),
+    )
+    monkeypatch.setitem(sys.modules, "rapidocr", SimpleNamespace(RapidOCR=FakeRapidOCR, OCRVersion=FakeEnum))
 
     ocr.get_ocr_reader()
 
-    assert captured["device"] == "cpu"
-    assert captured["enable_mkldnn"] is False
+    assert captured["EngineConfig.onnxruntime.use_cuda"] is False
+    assert captured["Det.ocr_version"] == "PP-OCRv6"
+    assert captured["Rec.ocr_version"] == "PP-OCRv6"
+    assert captured["Global.model_root_dir"] == str(tmp_path / "rapidocr")
 
 
 def test_dashboard_route():

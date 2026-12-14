@@ -39,8 +39,6 @@ def test_settings_validate_runtime_enforces_vision_url_for_consensus(tmp_path):
     cache_dir = tmp_path / "cache"
     cfg_ok = Settings(
         ocr_cache_dir=cache_dir,
-        paddle_home=cache_dir / "paddle",
-        paddlex_cache_home=cache_dir / "paddlex",
         consensus_mode="ocr_only",
         vision_api_url="",
     )
@@ -48,8 +46,6 @@ def test_settings_validate_runtime_enforces_vision_url_for_consensus(tmp_path):
 
     cfg_missing_url = Settings(
         ocr_cache_dir=cache_dir,
-        paddle_home=cache_dir / "paddle",
-        paddlex_cache_home=cache_dir / "paddlex",
         consensus_mode="dual_consensus",
         vision_api_url="",
     )
@@ -58,8 +54,6 @@ def test_settings_validate_runtime_enforces_vision_url_for_consensus(tmp_path):
 
     cfg_bad_mode = Settings(
         ocr_cache_dir=cache_dir,
-        paddle_home=cache_dir / "paddle",
-        paddlex_cache_home=cache_dir / "paddlex",
         consensus_mode="invalid_mode",
     )
     with pytest.raises(RuntimeError, match="CONSENSUS_MODE"):

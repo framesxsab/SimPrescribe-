@@ -109,7 +109,7 @@
             </span>
         </div>
 
-        <section class="grid gap-8 {% if has_provenance_canvas %}xl:grid-cols-[minmax(360px,430px)_minmax(0,1fr)_310px]{% else %}xl:grid-cols-[1fr_320px]{% endif %}">
+        <section class="details-layout-grid grid gap-8 {% if has_provenance_canvas %}details-layout-with-provenance xl:grid-cols-[minmax(360px,430px)_minmax(0,1fr)_310px]{% else %}xl:grid-cols-[1fr_320px]{% endif %}">
 
             {% if has_provenance_canvas %}
             <section id="provenance-canvas-panel" aria-labelledby="provenance-canvas-heading" class="provenance-panel no-print">

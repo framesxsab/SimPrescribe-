@@ -12,27 +12,28 @@ from simpliscribe import inference
 from simpliscribe.config import settings
 from simpliscribe.inference import structure_medications
 from simpliscribe.main import app
-from simpliscribe.ocr import OCRLine, _collect_paddle_lines
+from types import SimpleNamespace
+from simpliscribe.ocr import OCRLine, _collect_rapidocr_lines
 from simpliscribe.storage import append_history, get_prescription_file, load_history, save_history, save_prescription_file
 from tests.test_app import csrf_for
 
 client = TestClient(app)
 
 
-def test_collect_paddle_lines_parses_v3_polys_and_applies_inverse_affine():
-    # Simulate an image rotated 90 degrees / shifted via inverse_affine, falling back across rec_polys -> dt_polys -> rec_boxes.
-    results = [
-        {
-            "rec_texts": ["Tab Dolo 650 mg 1-0-1", "x 5 days", "Tab Pan 40 mg OD"],
-            "rec_scores": [0.96, 0.88, 0.91],
-            "rec_polys": [np.array([[100, 100], [500, 100], [500, 140], [100, 140]]), None, None],
-            "dt_polys": [None, np.array([[100, 150], [260, 150], [260, 185], [100, 185]]), None],
-            "rec_boxes": [None, None, np.array([100, 220, 460, 260])],
-        }
-    ]
+def test_collect_rapidocr_lines_parses_boxes_and_applies_inverse_affine():
+    # Simulate an image shifted via inverse_affine across polygon and 4-float box representations.
+    results = SimpleNamespace(
+        txts=("Tab Dolo 650 mg 1-0-1", "x 5 days", "Tab Pan 40 mg OD"),
+        scores=(0.96, 0.88, 0.91),
+        boxes=[
+            np.array([[100, 100], [500, 100], [500, 140], [100, 140]]),
+            np.array([[100, 150], [260, 150], [260, 185], [100, 185]]),
+            np.array([100, 220, 460, 260]),
+        ],
+    )
     # Shift x by +20 and y by +10 in inverse transform.
     inv_affine = ((1.0, 0.0, 20.0), (0.0, 1.0, 10.0))
-    lines = _collect_paddle_lines(
+    lines = _collect_rapidocr_lines(
         results,
         inverse_affine=inv_affine,
         image_width=1000,
