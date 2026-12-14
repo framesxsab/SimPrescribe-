@@ -34,10 +34,6 @@ dev = [
 postgres = [
     "psycopg[binary]>=3.1.0",
 ]
-local-model = [
-    "torch>=2.6",
-    "transformers==5.3.0",
-]
 
 [project.scripts]
 simpliscribe = "app:main"

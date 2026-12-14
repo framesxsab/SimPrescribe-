@@ -164,9 +164,7 @@ async def live() -> dict[str, str]:
 @app.get("/api/health", response_model=HealthResponse)
 async def health() -> dict:
     datasets_ready = settings.india_medicine_dataset.exists() and settings.medicine_database_dataset.exists()
-    provider_ready = settings.inference_provider == "fallback" or bool(
-        settings.hf_token if settings.inference_provider == "huggingface" else settings.model_api_url
-    )
+    provider_ready = settings.inference_provider == "fallback" or bool(settings.model_api_url)
     database_ready = ping_database()
     lexicon_index_ready = load_persistent_lexicon_index() is not None
     ocr = get_ocr_state()

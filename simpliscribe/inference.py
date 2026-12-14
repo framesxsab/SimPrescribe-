@@ -11,7 +11,6 @@ from threading import Lock
 from typing import Any
 
 import httpx
-from huggingface_hub import InferenceClient
 
 from .config import settings
 from .schemas import build_pipeline_metadata, coerce_extraction_result, empty_extraction_result
@@ -1169,33 +1168,6 @@ def refine_model_medications(raw_text: str, medications: list[dict[str, Any]]) -
     return refined
 
 
-def call_huggingface(raw_text: str) -> dict[str, Any]:
-    client = InferenceClient(
-        token=settings.hf_token or None,
-        timeout=settings.request_timeout_seconds,
-    )
-    response = client.chat_completion(
-        messages=[
-            {"role": "system", "content": "You are a medical prescription parser. Return only valid JSON with no markdown or explanation."},
-            {"role": "user", "content": build_structuring_prompt(raw_text)},
-        ],
-        model=settings.hf_model,
-        max_tokens=1000,
-        temperature=0.05,
-    )
-    payload = response.choices[0].message.content or "{}"
-    parsed = normalize_llm_json(payload)
-    medications = parsed.get("medications", [])
-    if not isinstance(medications, list):
-        raise ValueError("The model returned an invalid medications payload.")
-    medications = refine_model_medications(raw_text, medications)
-    parsed["medications"] = filter_junk_medications(enrich_medications(medications))
-    for key in ["patient_name", "doctor_name", "date"]:
-        val = str(parsed.get(key) or "").strip()
-        parsed[key] = val if val and val.lower() not in {"na", "n/a", "none", "unknown", ""} else "N/A"
-    return parsed
-
-
 def call_http_endpoint(raw_text: str) -> dict[str, Any]:
     if not settings.model_api_url:
         raise ValueError("MODEL_API_URL is required when INFERENCE_PROVIDER=endpoint.")
@@ -1344,33 +1316,13 @@ def structure_medications(raw_text: str) -> dict[str, Any]:
         raise ValueError("No readable text was extracted from the uploaded document.")
 
     provider = settings.inference_provider.strip().lower()
-    if provider not in {"huggingface", "endpoint", "fallback"}:
+    if provider not in {"endpoint", "fallback"}:
         logger.warning("Unsupported inference provider configured; using the heuristic parser.")
         return _heuristic_result(
             raw_text,
             requested_provider=provider or "unknown",
             warnings=["The configured inference provider is unsupported; rule-based extraction was used."],
             error_code="UNSUPPORTED_PROVIDER",
-        )
-
-    if provider == "huggingface":
-        if settings.hf_token:
-            try:
-                parsed = call_huggingface(raw_text)
-                medications = parsed.get("medications")
-                if not isinstance(medications, list):
-                    raise ValueError("The model returned an invalid medications payload.")
-                return add_pipeline_metadata(
-                    parsed, requested_provider=provider, used_provider="huggingface"
-                )
-            except Exception:
-                logger.warning("HuggingFace inference failed; error_code=PROVIDER_FAILED")
-        else:
-            logger.warning("No HF token set, using heuristic fallback parser.")
-        return _heuristic_result(
-            raw_text,
-            requested_provider=provider,
-            warnings=["The configured model was unavailable; rule-based extraction was used."],
         )
 
     if provider == "endpoint":

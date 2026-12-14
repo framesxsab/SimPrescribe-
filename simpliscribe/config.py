@@ -53,19 +53,12 @@ class Settings:
     ocr_cache_dir: Path = Path(os.environ.get("OCR_CACHE_DIR", str(BASE_DIR / "tmp" / "ocr-cache")))
     paddle_home: Path = Path(os.environ.get("PADDLE_HOME", str(ocr_cache_dir / "paddle")))
     paddlex_cache_home: Path = Path(os.environ.get("PADDLE_PDX_CACHE_HOME", str(ocr_cache_dir / "paddlex")))
-    hf_token: str = os.environ.get("HUGGINGFACEHUB_API_TOKEN", "")
-    hf_model: str = os.environ.get("HF_CHAT_MODEL", "Qwen/Qwen2.5-7B-Instruct")
-    inference_provider: str = os.environ.get("INFERENCE_PROVIDER", "huggingface")
+    inference_provider: str = os.environ.get("INFERENCE_PROVIDER", "fallback")
     model_api_url: str = os.environ.get("MODEL_API_URL", "")
     model_api_key: str = os.environ.get("MODEL_API_KEY", "")
     request_timeout_seconds: float = float(os.environ.get("REQUEST_TIMEOUT_SECONDS", "60"))
     ocr_language: str = os.environ.get("OCR_LANGUAGE", "en")
     ocr_use_gpu: bool = os.environ.get("OCR_USE_GPU", "false").strip().lower() in {"1", "true", "yes", "on"}
-    local_model_id: str = os.environ.get("LOCAL_MODEL_ID", "Qwen/Qwen2.5-1.5B-Instruct")
-    local_model_device: str = os.environ.get("LOCAL_MODEL_DEVICE", "auto")
-    local_model_temperature: float = float(os.environ.get("LOCAL_MODEL_TEMPERATURE", "0.1"))
-    local_model_max_new_tokens: int = int(os.environ.get("LOCAL_MODEL_MAX_NEW_TOKENS", "256"))
-    local_model_trust_remote_code: bool = os.environ.get("LOCAL_MODEL_TRUST_REMOTE_CODE", "false").strip().lower() in {"1", "true", "yes", "on"}
     # Alternative medicine reference candidates. Disabled by default (fail-closed):
     # enabling this sends the canonical medicine name to the configured model and/or
     # a DuckDuckGo web search when the local datasets provide no substitutes.
@@ -78,8 +71,6 @@ class Settings:
     # first X-Forwarded-For hop instead of the proxy's own IP. Keep this OFF unless
     # the proxy strips inbound X-Forwarded-For from clients (otherwise it is spoofable).
     trust_proxy_headers: bool = os.environ.get("TRUST_PROXY_HEADERS", "false").strip().lower() in {"1", "true", "yes", "on"}
-    model_server_api_key: str = os.environ.get("MODEL_SERVER_API_KEY", "").strip()
-    model_server_max_input_chars: int = int(os.environ.get("MODEL_SERVER_MAX_INPUT_CHARS", "20000"))
 
     def __post_init__(self) -> None:
         for field_name in ("ocr_cache_dir", "paddle_home", "paddlex_cache_home"):
@@ -157,10 +148,8 @@ class Settings:
             errors.append("ALTERNATIVES_MAX_CANDIDATES must be between 1 and 10")
         if self.alternatives_timeout_seconds < 1:
             errors.append("ALTERNATIVES_TIMEOUT_SECONDS must be at least 1")
-        if self.model_server_max_input_chars < 1000:
-            errors.append("MODEL_SERVER_MAX_INPUT_CHARS must be at least 1000")
-        if self.inference_provider.strip().lower() not in {"fallback", "huggingface", "endpoint"}:
-            errors.append("INFERENCE_PROVIDER must be fallback, huggingface, or endpoint")
+        if self.inference_provider.strip().lower() not in {"fallback", "endpoint"}:
+            errors.append("INFERENCE_PROVIDER must be fallback or endpoint")
         oidc_values = (self.oidc_issuer, self.oidc_client_id, self.oidc_client_secret, self.oidc_redirect_uri)
         if any(oidc_values) and not all(oidc_values):
             errors.append("OIDC_ISSUER, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, and OIDC_REDIRECT_URI must be configured together")

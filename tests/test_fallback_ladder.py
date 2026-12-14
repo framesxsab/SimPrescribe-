@@ -21,39 +21,39 @@ def _png_bytes() -> bytes:
     return image_buffer.getvalue()
 
 
-def test_huggingface_timeout_falls_back_to_heuristic(monkeypatch):
-    object.__setattr__(settings, "inference_provider", "huggingface")
-    object.__setattr__(settings, "hf_token", "test-token")
+def test_endpoint_timeout_falls_back_to_heuristic(monkeypatch):
+    object.__setattr__(settings, "inference_provider", "endpoint")
+    object.__setattr__(settings, "model_api_url", "http://127.0.0.1:8001/extract")
 
     def boom(_raw_text: str):
         raise TimeoutError("model timeout")
 
-    monkeypatch.setattr("simpliscribe.inference.call_huggingface", boom)
+    monkeypatch.setattr("simpliscribe.inference.call_http_endpoint", boom)
     try:
         result = structure_medications("Paracetamol 650 tab od 5 days")
     finally:
         object.__setattr__(settings, "inference_provider", "fallback")
-        object.__setattr__(settings, "hf_token", "")
+        object.__setattr__(settings, "model_api_url", "")
     assert result["pipeline"]["used_provider"] == "fallback"
     assert result["pipeline"]["degraded"] is True
     assert result["medications"]
     assert result["patient_name"] == "N/A"
-    assert any("model was unavailable" in warning for warning in result["pipeline"]["warnings"])
+    assert any("endpoint was unavailable" in warning for warning in result["pipeline"]["warnings"])
 
 
 def test_invalid_model_json_falls_back_to_heuristic(monkeypatch):
-    object.__setattr__(settings, "inference_provider", "huggingface")
-    object.__setattr__(settings, "hf_token", "test-token")
+    object.__setattr__(settings, "inference_provider", "endpoint")
+    object.__setattr__(settings, "model_api_url", "http://127.0.0.1:8001/extract")
 
     def bad_payload(_raw_text: str):
         return {"patient_name": "A", "medications": "not-a-list"}
 
-    monkeypatch.setattr("simpliscribe.inference.call_huggingface", bad_payload)
+    monkeypatch.setattr("simpliscribe.inference.call_http_endpoint", bad_payload)
     try:
         result = structure_medications("Paracetamol 650 tab od 5 days")
     finally:
         object.__setattr__(settings, "inference_provider", "fallback")
-        object.__setattr__(settings, "hf_token", "")
+        object.__setattr__(settings, "model_api_url", "")
     assert result["pipeline"]["used_provider"] == "fallback"
     assert isinstance(result["medications"], list)
     assert result["medications"]

@@ -16,7 +16,6 @@ from PIL import Image
 from simpliscribe.main import app, format_patient_datetime
 from simpliscribe.inference import fallback_extract
 from simpliscribe.inference import build_medication_record
-from simpliscribe.inference import call_huggingface
 from simpliscribe.inference import refine_model_medications
 from simpliscribe.ocr import OCRLine, OCRResult
 from simpliscribe import ocr
@@ -33,32 +32,6 @@ def csrf_for(test_client) -> str:
     response = test_client.get("/login")
     match = re.search(r'name="csrf" value="([^"]+)"', response.text)
     return match.group(1) if match else ""
-
-
-def test_huggingface_client_uses_configured_timeout(monkeypatch):
-    captured: dict[str, object] = {}
-
-    class FakeClient:
-        def __init__(self, **kwargs):
-            captured.update(kwargs)
-
-        def chat_completion(self, **kwargs):
-            return SimpleNamespace(
-                choices=[SimpleNamespace(message=SimpleNamespace(content='{"medications": []}'))]
-            )
-
-    monkeypatch.setattr(
-        "simpliscribe.inference.settings",
-        SimpleNamespace(hf_token="test-token", hf_model="test-model", request_timeout_seconds=12.5),
-    )
-    monkeypatch.setattr("simpliscribe.inference.InferenceClient", FakeClient)
-    monkeypatch.setattr("simpliscribe.inference.refine_model_medications", lambda _, medications: medications)
-
-    result = call_huggingface("Paracetamol 650 mg")
-
-    assert result["medications"] == []
-    assert captured["token"] == "test-token"
-    assert captured["timeout"] == 12.5
 
 
 def test_ocr_disables_mkldnn_for_cpu_compatibility(monkeypatch):

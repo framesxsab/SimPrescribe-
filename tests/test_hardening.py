@@ -12,7 +12,6 @@ from fastapi.testclient import TestClient
 from simpliscribe import main as main_module
 from simpliscribe.alternatives import _cache, _cache_set
 from simpliscribe.config import settings
-from simpliscribe.local_model_server import app as model_server_app
 from simpliscribe.security import authenticate_oidc_callback
 
 
@@ -66,22 +65,6 @@ def test_alternatives_cache_evicts_when_full(monkeypatch):
         assert len(_cache) <= 3
     finally:
         _cache.clear()
-
-
-def test_model_server_extract_requires_key_and_caps_input(monkeypatch):
-    monkeypatch.setattr(
-        "simpliscribe.local_model_server.settings",
-        SimpleNamespace(model_server_api_key="secret-key", model_server_max_input_chars=1000),
-    )
-    client = TestClient(model_server_app)
-    assert client.post("/extract", json={"input": "text"}).status_code == 401
-    assert client.post("/extract", json={"input": "text"}, headers={"Authorization": "Bearer wrong"}).status_code == 401
-    response = client.post(
-        "/extract",
-        json={"input": "x" * 2000},
-        headers={"Authorization": "Bearer secret-key"},
-    )
-    assert response.status_code == 413
 
 
 def test_oidc_callback_rejects_missing_pkce_verifier():
