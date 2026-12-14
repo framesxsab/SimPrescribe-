@@ -17,7 +17,7 @@ from .metrics import generate_prometheus_metrics, get_metrics_snapshot, record_h
 from .inference import load_persistent_lexicon_index
 from .schemas import HealthResponse, LiveResponse
 from .security import authenticate, current_user, csrf_token, owner_id, verify_csrf
-from .storage import append_audit_event, ensure_schema, get_analysis_record, load_audit_events, load_history, ping_database, purge_expired_prescription_files
+from .storage import append_audit_event, get_analysis_record, load_audit_events, ping_database, purge_expired, purge_expired_prescription_files
 from .ocr import get_ocr_state, warm_ocr_reader
 from .web import download_report, export_audit_csv, history_payload, prescription_source, render_dashboard, render_details, render_history, retry_processing, review_analysis, start_analysis
 
@@ -26,22 +26,21 @@ logger = logging.getLogger(__name__)
 settings.validate_runtime()
 settings.uploads_dir.mkdir(parents=True, exist_ok=True)
 settings.prescription_storage_dir.mkdir(parents=True, exist_ok=True)
-if not settings.production:
-    # Local/test compatibility bootstrap. Production databases must be migrated
-    # explicitly with Alembic before the application starts.
-    ensure_schema()
-for expired_name in purge_expired_prescription_files():
-    try:
-        (settings.prescription_storage_dir / expired_name).unlink(missing_ok=True)
-    except OSError:
-        pass
-load_history()
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     if settings.app_env.strip().lower() == "test":
         yield
         return
+    try:
+        for expired_name in purge_expired_prescription_files():
+            try:
+                (settings.prescription_storage_dir / expired_name).unlink(missing_ok=True)
+            except OSError:
+                pass
+        purge_expired()
+    except Exception:
+        logger.warning("Startup retention purge skipped; ensure Alembic migrations have been applied.")
     application.state.ocr_warmup_task = asyncio.create_task(asyncio.to_thread(warm_ocr_reader))
     try:
         yield

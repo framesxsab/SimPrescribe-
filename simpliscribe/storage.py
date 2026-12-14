@@ -46,10 +46,6 @@ prescription_files = Table(
 engine = create_engine(settings.database_url, pool_pre_ping=True)
 
 
-def ensure_schema() -> None:
-    metadata.create_all(engine)
-
-
 def ping_database() -> bool:
     try:
         with engine.connect() as connection:

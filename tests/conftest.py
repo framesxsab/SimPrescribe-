@@ -19,6 +19,14 @@ os.environ["DATABASE_URL"] = f"sqlite:///{TEST_DATABASE.as_posix()}"
 os.environ["INFERENCE_PROVIDER"] = "fallback"
 
 
+def pytest_sessionstart(session):
+    from alembic import command
+    from alembic.config import Config
+
+    alembic_cfg = Config(str(ROOT / "alembic.ini"))
+    command.upgrade(alembic_cfg, "head")
+
+
 def pytest_sessionfinish(session, exitstatus):
     storage = sys.modules.get("simpliscribe.storage")
     if storage:
