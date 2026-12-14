@@ -234,7 +234,7 @@ def test_review_page_does_not_initialize_optional_references(monkeypatch):
 
     response = TestClient(app).get("/details/synthetic-review-no-optional-index")
     assert response.status_code == 200
-    assert "Check your medicine list" in response.text
+    assert "Human review" in response.text
 
 
 def test_independent_live_request_completes_while_optional_work_is_pending(monkeypatch):

@@ -13,10 +13,6 @@ load_dotenv(dotenv_path if dotenv_path.is_file() else Path.cwd() / ".env")
 os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
 
 
-def _csv_set(value: str) -> set[str]:
-    return {item.strip() for item in value.split(",") if item.strip()}
-
-
 @dataclass(frozen=True)
 class Settings:
     app_name: str = os.environ.get("APP_NAME", "SimpliScribe")
@@ -32,16 +28,8 @@ class Settings:
     session_secret: str = os.environ.get("SESSION_SECRET", "development-only-change-me")
     admin_email: str = os.environ.get("ADMIN_EMAIL", "admin@localhost")
     admin_password: str = os.environ.get("ADMIN_PASSWORD", "")
-    admin_role: str = os.environ.get("ADMIN_ROLE", "admin").strip().lower()
-    oidc_issuer: str = os.environ.get("OIDC_ISSUER", "").strip().rstrip("/")
-    oidc_client_id: str = os.environ.get("OIDC_CLIENT_ID", "").strip()
-    oidc_client_secret: str = os.environ.get("OIDC_CLIENT_SECRET", "")
-    oidc_redirect_uri: str = os.environ.get("OIDC_REDIRECT_URI", "").strip()
-    oidc_admin_subjects: str = os.environ.get("OIDC_ADMIN_SUBJECTS", "")
-    oidc_reviewer_subjects: str = os.environ.get("OIDC_REVIEWER_SUBJECTS", "")
     auth_required: bool = os.environ.get("AUTH_REQUIRED", "").strip().lower() in {"1", "true", "yes", "on"}
     retention_days: int = int(os.environ.get("RETENTION_DAYS", "30"))
-    order_retention_days: int = int(os.environ.get("ORDER_RETENTION_DAYS", "365"))
     session_max_age_seconds: int = int(os.environ.get("SESSION_MAX_AGE_SECONDS", "28800"))
     session_https_only: bool = os.environ.get("SESSION_HTTPS_ONLY", "").strip().lower() in {"1", "true", "yes", "on"}
     india_medicine_dataset: Path = BASE_DIR / "A_Z_medicines_dataset_of_India.csv"
@@ -81,19 +69,11 @@ class Settings:
 
     @property
     def authentication_enabled(self) -> bool:
-        return self.production or self.auth_required or self.oidc_enabled
-
-    @property
-    def oidc_enabled(self) -> bool:
-        return bool(self.oidc_issuer and self.oidc_client_id and self.oidc_client_secret and self.oidc_redirect_uri)
+        return self.production or self.auth_required
 
     @property
     def bootstrap_admin_enabled(self) -> bool:
         return bool(self.admin_password and self.admin_email.strip())
-
-    @property
-    def oidc_subject_roles(self) -> tuple[set[str], set[str]]:
-        return _csv_set(self.oidc_admin_subjects), _csv_set(self.oidc_reviewer_subjects)
 
     @property
     def secure_transport(self) -> bool:
@@ -112,31 +92,18 @@ class Settings:
         if self.production:
             if self.session_secret == "development-only-change-me" or len(self.session_secret) < 32:
                 errors.append("SESSION_SECRET must be a unique value of at least 32 characters")
-            if not self.oidc_enabled:
-                if not self.admin_password:
-                    errors.append("ADMIN_PASSWORD is required")
-                if not self.admin_email.strip():
-                    errors.append("ADMIN_EMAIL is required")
+            if not self.admin_password:
+                errors.append("ADMIN_PASSWORD is required")
+            if not self.admin_email.strip():
+                errors.append("ADMIN_EMAIL is required")
             if not self.database_url.startswith("postgresql"):
                 errors.append("DATABASE_URL must use PostgreSQL in production")
         if self.retention_days < 1:
             errors.append("RETENTION_DAYS must be at least 1")
-        if self.order_retention_days < 1:
-            errors.append("ORDER_RETENTION_DAYS must be at least 1")
         if self.session_max_age_seconds < 1:
             errors.append("SESSION_MAX_AGE_SECONDS must be at least 1")
-        if self.admin_role not in {"admin", "reviewer", "auditor"}:
-            errors.append("ADMIN_ROLE must be admin, reviewer, or auditor")
         if self.inference_provider.strip().lower() not in {"fallback", "endpoint"}:
             errors.append("INFERENCE_PROVIDER must be fallback or endpoint")
-        oidc_values = (self.oidc_issuer, self.oidc_client_id, self.oidc_client_secret, self.oidc_redirect_uri)
-        if any(oidc_values) and not all(oidc_values):
-            errors.append("OIDC_ISSUER, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, and OIDC_REDIRECT_URI must be configured together")
-        if self.oidc_enabled and self.production:
-            if not self.oidc_issuer.startswith("https://"):
-                errors.append("OIDC_ISSUER must use HTTPS in production")
-            if not self.oidc_redirect_uri.startswith("https://"):
-                errors.append("OIDC_REDIRECT_URI must use HTTPS in production")
         if errors:
             raise RuntimeError("Unsafe runtime configuration: " + "; ".join(errors))
 

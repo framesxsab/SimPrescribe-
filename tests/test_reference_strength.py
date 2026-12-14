@@ -88,17 +88,16 @@ def test_corrected_strength_can_revalidate_candidate_without_old_warning():
     assert inference.REFERENCE_STRENGTH_REVIEW_REASON not in medication["review_reasons"]
 
 
-@pytest.mark.parametrize("role_path,version_field", [("patient-review", "patient_review_versions"), ("review", "review_versions")])
-def test_strength_correction_clears_metadata_and_preserves_previous_evidence(role_path, version_field):
+def test_strength_correction_clears_metadata_and_preserves_previous_evidence():
     medication = _record()
-    analysis_id = "synthetic-strength-edit-" + role_path
+    analysis_id = "synthetic-strength-edit-review"
     append_history({
         "id": analysis_id, "created_at": "2026-10-11T00:00:00+00:00", "prescription_state": "review_required",
-        "patient_review_status": "needs_review", "medications": [deepcopy(medication)],
+        "medications": [deepcopy(medication)],
         "original_medications": [deepcopy(medication)],
     })
     client = TestClient(app)
-    response = client.patch("/api/analyses/" + analysis_id + "/" + role_path,
+    response = client.patch("/api/analyses/" + analysis_id + "/review",
         headers={"X-CSRF-Token": csrf_for(client)},
         json={"status": "corrected", "medications": [{"name": "Paracetamol", "dosage": "650 mg"}]})
     assert response.status_code == 200
@@ -108,4 +107,4 @@ def test_strength_correction_clears_metadata_and_preserves_previous_evidence(rol
     assert current["composition"] == ""
     assert current["requires_review"]
     assert saved["original_medications"][0]["dosage"] == "500 mg"
-    assert saved[version_field][-1]["medications"][0]["composition"] == "Paracetamol (500mg)"
+    assert saved["review_versions"][-1]["medications"][0]["composition"] == "Paracetamol (500mg)"

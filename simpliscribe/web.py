@@ -16,12 +16,11 @@ from fastapi import HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from .config import settings
-from .inference import dataset_payload, hydrate_medication_references, reject_conflicting_references, structure_medications
+from .inference import hydrate_medication_references, reject_conflicting_references, structure_medications
 from .ocr import extract_ocr_result, get_ocr_state, ocr_analysis_id, validate_document
 from .reporting import build_pdf_report
 from .schemas import analysis_output_contract
-from .marketplace import pharmacy_can_access_analysis
-from .security import current_user, owner_id, public_user_context, require_edit_role, require_role, verify_csrf
+from .security import current_user, owner_id, public_user_context, require_user, verify_csrf
 from .storage import (
     append_audit_event,
     get_analysis_record,
@@ -153,23 +152,11 @@ async def render_details(request: Request, analysis_id: str, templates) -> HTMLR
                 "analysis": analysis, "app_name": settings.app_name, **public_user_context(request),
             })
     user = current_user(request)
-    if analysis.get("prescription_state") == "review_required" and (user and user.get("role") == "patient" or not user and not settings.authentication_enabled):
-        with timed_stage(analysis_id, "template_render"):
-            return templates.TemplateResponse(request, "patient_review.html", {
-                "analysis": analysis, "app_name": settings.app_name, **public_user_context(request),
-            })
-    # In dev mode (no auth), allow editing and patient-flow features
-    can_edit = False
-    show_patient_marketplace = False
-    if user:
-        can_edit = user.get("role") in {"admin", "reviewer"}
-        show_patient_marketplace = user.get("role") == "patient"
-    elif not settings.authentication_enabled:
-        can_edit = True
-        show_patient_marketplace = True
-    analysis["medications"] = await asyncio.to_thread(
-        hydrate_medication_references, analysis.get("medications") or []
-    )
+    can_edit = (user is not None) or (not settings.authentication_enabled)
+    if analysis.get("prescription_state") != "review_required":
+        analysis["medications"] = await asyncio.to_thread(
+            hydrate_medication_references, analysis.get("medications") or []
+        )
     breadcrumbs = [
         {"href": "/", "label": "Dashboard"},
         {"href": "/history", "label": "Prescriptions"},
@@ -183,7 +170,6 @@ async def render_details(request: Request, analysis_id: str, templates) -> HTMLR
                 "analysis": analysis,
                 "app_name": settings.app_name,
                 "can_edit": can_edit,
-                "show_patient_marketplace": show_patient_marketplace,
                 "breadcrumbs": breadcrumbs,
                 **public_user_context(request),
             },
@@ -235,12 +221,7 @@ async def download_report(request: Request, analysis_id: str) -> Response:
 
 
 async def start_analysis(request: Request, file: UploadFile, consent: bool, csrf: str | None) -> JSONResponse:
-    if settings.authentication_enabled:
-        user = current_user(request)
-        if user is None:
-            raise HTTPException(status_code=401, detail="Authentication required.")
-        if user.get("role") not in {"patient", "admin", "reviewer"}:
-            raise HTTPException(status_code=403, detail="Patient or reviewer account required.")
+    require_user(request)
     owner = owner_id(request)
     verify_csrf(request, request.headers.get("X-CSRF-Token") or csrf)
     if not consent:
@@ -257,8 +238,6 @@ async def start_analysis(request: Request, file: UploadFile, consent: bool, csrf
         "created_at": utc_now_iso(),
         "prescription_state": "uploaded",
         "processing_stage": "upload_saved",
-        "patient_review_status": "needs_review",
-        "patient_review_versions": [],
     })
     try:
         with timed_stage(analysis_id, "initial_database_write"):
@@ -380,95 +359,8 @@ async def retry_processing(request: Request, analysis_id: str, *, allow_uploaded
         return JSONResponse(status_code=503, content={"analysis_id": analysis_id, "error_code": record["error_code"]})
 
 
-async def save_patient_draft(request: Request, analysis_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    user = current_user(request)
-    if settings.authentication_enabled or user is not None:
-        owner = require_role(request, "patient")["id"]
-    else:
-        owner = "local"
-    verify_csrf(request, request.headers.get("X-CSRF-Token"))
-    analysis = get_analysis_record(analysis_id, owner)
-    if analysis is None:
-        raise HTTPException(status_code=404, detail="Prescription analysis not found.")
-    if analysis.get("prescription_state") != "review_required":
-        raise HTTPException(status_code=409, detail="Prescription is not open for edits.")
-    previous = deepcopy(analysis)
-    originals = analysis.get("original_medications") if analysis.get("original_medications") is not None else analysis.get("medications", [])
-    current_rows = analysis.get("patient_draft_medications") if analysis.get("patient_draft_medications") is not None else analysis.get("medications", [])
-    cleaned = _clean_patient_medicine_rows(payload.get("medications"), current_rows, originals)
-    versions = list(analysis.get("patient_draft_versions") or [])
-    prior_draft = analysis.get("patient_draft_medications")
-    versions.append({"recorded_at": utc_now_iso(), "medications": deepcopy(prior_draft if prior_draft is not None else originals)})
-    analysis["patient_draft_medications"] = cleaned
-    analysis["patient_draft_versions"] = versions
-    if not update_analysis_record(analysis_id, owner, analysis, expected_record=previous):
-        raise HTTPException(status_code=409, detail="Prescription changed. Reload and try again.")
-    return {"analysis_id": analysis_id, "version": len(versions)}
-
-
-_PATIENT_ENTERED_REVIEW_REASON = "Patient-entered medicine; a pharmacist must verify it against the original prescription."
-
-
-def _clean_patient_medicine_rows(incoming: Any, current_rows: list[dict[str, Any]], originals: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    if not isinstance(incoming, list) or len(incoming) > 50:
-        raise HTTPException(status_code=400, detail="Review at most 50 medicine lines.")
-    if not isinstance(originals, list):
-        raise HTTPException(status_code=400, detail="Original medicine list is invalid.")
-    current_rows = current_rows if isinstance(current_rows, list) else []
-
-    existing_by_source: dict[int, dict[str, Any]] = {}
-    for position, row in enumerate(current_rows or []):
-        if not isinstance(row, dict) or row.get("patient_entered"):
-            continue
-        source_index = row.get("source_index", position)
-        if type(source_index) is int and 0 <= source_index < len(originals) and source_index not in existing_by_source:
-            existing_by_source[source_index] = row
-
-    used_source_indices: set[int] = set()
-    cleaned = []
-    fields = {"name", "type", "dosage", "frequency", "duration"}
-    for position, medication in enumerate(incoming):
-        if not isinstance(medication, dict) or not str(medication.get("name") or "").strip():
-            raise HTTPException(status_code=400, detail="Every medicine requires a name.")
-        if "source_index" in medication:
-            source_index = medication["source_index"]
-        else:
-            # Keep positional clients working while the review page sends stable source indices.
-            current = current_rows[position] if position < len(current_rows) else {}
-            current = current if isinstance(current, dict) else {}
-            source_index = None if current.get("patient_entered") else current.get("source_index", position)
-        if source_index is not None and (
-            type(source_index) is not int
-            or source_index < 0
-            or source_index >= len(originals)
-            or source_index in used_source_indices
-        ):
-            raise HTTPException(status_code=400, detail="Each original medicine line can appear only once.")
-
-        if source_index is None:
-            row = {
-                **dataset_payload(None, include_optional=False),
-                "category": "General",
-                "insight": "",
-                "patient_entered": True,
-                "requires_review": True,
-                "review_reasons": [_PATIENT_ENTERED_REVIEW_REASON],
-                "source_index": None,
-            }
-        else:
-            used_source_indices.add(source_index)
-            row = deepcopy(existing_by_source.get(source_index, originals[source_index]))
-            row["source_index"] = source_index
-            row.pop("patient_entered", None)
-
-        row.update({field: str(medication.get(field) or "").strip()[:500] for field in fields})
-        reject_conflicting_references(row)
-        cleaned.append(row)
-    return cleaned
-
-
 async def review_analysis(request: Request, analysis_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    require_edit_role(request)
+    require_user(request)
     owner = owner_id(request)
     verify_csrf(request, request.headers.get("X-CSRF-Token"))
     analysis = get_analysis_record(analysis_id, owner)
@@ -501,6 +393,8 @@ async def review_analysis(request: Request, analysis_id: str, payload: dict[str,
     for medication in analysis.get("medications") or []:
         reject_conflicting_references(medication)
     analysis["review_status"] = status
+    if status in {"confirmed", "corrected"}:
+        analysis["prescription_state"] = "confirmed"
     analysis["reviewed_at"] = utc_now_iso()
     analysis["reviewed_by"] = owner
     analysis["review_versions"] = review_versions
@@ -522,55 +416,11 @@ async def review_analysis(request: Request, analysis_id: str, payload: dict[str,
     }
 
 
-async def patient_review_analysis(request: Request, analysis_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    user = current_user(request)
-    if settings.authentication_enabled or user is not None:
-        user = require_role(request, "patient")
-        user_id = user["id"]
-    else:
-        user_id = "local"
-    verify_csrf(request, request.headers.get("X-CSRF-Token"))
-    analysis = get_analysis_record(analysis_id, user_id)
-    if analysis is None:
-        raise HTTPException(status_code=404, detail="Prescription analysis not found.")
-    if analysis.get("prescription_state", "review_required") != "review_required" or analysis.get("patient_review_status") in {"confirmed", "corrected"}:
-        raise HTTPException(status_code=409, detail="Prescription is already confirmed or is not ready for review.")
-    previous_analysis = deepcopy(analysis)
-    medications = payload.get("medications")
-    status = str(payload.get("status") or "")
-    if status not in {"confirmed", "corrected"} or not isinstance(medications, list) or not medications:
-        raise HTTPException(status_code=400, detail="Review every extracted medicine before confirmation.")
-    originals = analysis.get("original_medications") if analysis.get("original_medications") is not None else analysis.get("medications", [])
-    current_rows = analysis.get("patient_draft_medications") if analysis.get("patient_draft_medications") is not None else analysis.get("medications", [])
-    cleaned = _clean_patient_medicine_rows(medications, current_rows, originals)
-    if analysis.get("original_medications") is None:
-        analysis["original_medications"] = deepcopy(analysis.get("medications") or [])
-    versions = list(analysis.get("patient_review_versions") or [])
-    versions.append({
-        "recorded_at": utc_now_iso(),
-        "status": analysis.get("patient_review_status", "needs_review"),
-        "medications": deepcopy(analysis.get("medications") or []),
-    })
-    analysis["medications"] = cleaned
-    analysis["patient_draft_medications"] = deepcopy(cleaned)
-    analysis["patient_review_status"] = status
-    analysis["patient_confirmed_at"] = utc_now_iso()
-    analysis["patient_review_versions"] = versions
-    analysis["prescription_state"] = "confirmed"
-    if not update_analysis_record(analysis_id, user_id, analysis, expected_record=previous_analysis):
-        raise HTTPException(status_code=409, detail="Prescription changed. Reload and try again.")
-    try:
-        append_audit_event(str(uuid.uuid4()), user_id, "patient_prescription_confirmed", analysis_id, status=status)
-    except Exception:
-        logger.warning("analysis_id=%s stage=confirmation_audit status=error error_code=AUDIT_FAILED", analysis_id)
-    return {"analysis_id": analysis_id, "patient_review_status": status, "version": len(versions)}
-
-
 async def prescription_source(request: Request, analysis_id: str) -> FileResponse:
     user = current_user(request)
     if user is None:
         if not settings.authentication_enabled:
-            user = {"id": "local", "role": "reviewer"}
+            user = {"id": "local"}
         else:
             raise HTTPException(status_code=401, detail="Authentication required.")
     source = get_prescription_file(analysis_id)
@@ -583,9 +433,7 @@ async def prescription_source(request: Request, analysis_id: str) -> FileRespons
         expires_at = expires_at.replace(tzinfo=timezone.utc)
     if expires_at <= datetime.now(timezone.utc):
         raise HTTPException(status_code=404, detail="Prescription source not found or expired.")
-    allowed = user["role"] in {"admin", "reviewer"} or source["owner_id"] == user["id"]
-    if user["role"] == "pharmacy":
-        allowed = pharmacy_can_access_analysis(user["id"], analysis_id)
+    allowed = (not settings.authentication_enabled) or source["owner_id"] == user["id"]
     if not allowed:
         raise HTTPException(status_code=403, detail="Prescription source access denied.")
     path = (settings.prescription_storage_dir / source["storage_name"]).resolve()

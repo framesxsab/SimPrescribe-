@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from typing import Any, Literal, Mapping
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
+from typing import Any, Mapping
+from pydantic import BaseModel, Field
 
 HEADER_FIELDS = ("patient_name", "doctor_name", "date")
 PIPELINE_CORE_FIELDS = (
@@ -24,7 +24,7 @@ class HealthResponse(BaseModel):
     configured_provider: str = Field(description="Inference provider setting (fallback/endpoint).")
     provider_ready: bool = Field(description="Whether the configured inference credentials/model are ready.")
     clinical_use: str = Field(default="human_review_required", description="Clinical safety statement.")
-    authentication_required: bool = Field(description="Whether session/OIDC auth is enforced.")
+    authentication_required: bool = Field(description="Whether session auth is enforced.")
     ocr_state: str = Field(default="not_started", description="OCR engine lifecycle state.")
     ocr_ready: bool = Field(default=False, description="Whether the OCR engine is ready for inference.")
     ocr_error_code: str | None = Field(default=None, description="Safe OCR readiness error code, if failed.")
@@ -40,55 +40,6 @@ class ReviewResponse(BaseModel):
     review_status: str = Field(description="Updated review status.")
     reviewed_at: str = Field(description="ISO timestamp of review.")
     review_version: int = Field(description="Incremental review revision number.")
-
-
-class PatientReviewRequest(BaseModel):
-    status: Literal["confirmed", "corrected"]
-    medications: list[dict[str, Any]] = Field(min_length=1, max_length=50)
-
-
-class InventoryRequest(BaseModel):
-    medicine_name: str = Field(min_length=1, max_length=255)
-    unit_label: str = Field(default="pack", min_length=1, max_length=128)
-    price_paise: StrictInt = Field(ge=0, le=2**31 - 1)
-    stock_quantity: StrictInt = Field(ge=0, le=2**31 - 1)
-    active: StrictBool = True
-
-
-class OrderRequest(BaseModel):
-    analysis_id: str = Field(min_length=1, max_length=36)
-    pharmacy_id: str = Field(min_length=1, max_length=36)
-    fulfillment_mode: Literal["pickup", "delivery"]
-    delivery_address: str = Field(default="", max_length=1000)
-    generic_inquiries: list[StrictInt] = Field(default_factory=list, max_length=50)
-
-
-class QuoteLineRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    id: str = Field(min_length=1, max_length=36)
-    availability: Literal["available", "unavailable"]
-    inventory_id: str | None = None
-    verified_quantity: StrictInt | None = Field(default=None, ge=1, le=2**31 - 1)
-    unit_price_paise: StrictInt | None = Field(default=None, ge=0, le=2**31 - 1)
-    pharmacist_note: str = Field(default="", max_length=1000)
-
-    @model_validator(mode="after")
-    def available_line_has_verified_values(self):
-        if self.availability == "available" and (
-            not self.inventory_id or self.verified_quantity is None or self.unit_price_paise is None
-        ):
-            raise ValueError("Available lines require an inventory item, quantity, and unit price.")
-        return self
-
-
-class QuoteRequest(BaseModel):
-    items: list[QuoteLineRequest] = Field(min_length=1, max_length=50)
-
-
-class TransitionRequest(BaseModel):
-    status: str = Field(default="", max_length=32)
-    note: str = Field(default="", max_length=1000)
 
 
 def empty_extraction_result() -> dict[str, Any]:

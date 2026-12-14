@@ -1,17 +1,8 @@
 """Regression tests for security/production hardening fixes."""
 
-import asyncio
-import base64
-import json
-from types import SimpleNamespace
-
-import pytest
-from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from simpliscribe import main as main_module
-from simpliscribe.config import settings
-from simpliscribe.security import authenticate_oidc_callback
 
 
 def test_consume_bucket_enforces_limit_and_evicts_stale_keys():
@@ -53,74 +44,3 @@ def test_login_rate_limited_after_threshold():
         statuses.append(response.status_code)
     assert statuses[-1] == 429
     assert statuses.count(401) >= 19
-
-
-def test_oidc_callback_rejects_missing_pkce_verifier():
-    request = SimpleNamespace(session={"oidc": {"state": "expected-state"}})
-    with pytest.raises(HTTPException) as exc_info:
-        asyncio.run(authenticate_oidc_callback(request, "expected-state", "provider-code"))
-    assert exc_info.value.status_code == 400
-
-
-def _jwt(payload: dict) -> str:
-    def segment(value: dict) -> str:
-        raw = json.dumps(value).encode()
-        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
-
-    return f"{segment({'alg': 'HS256'})}.{segment(payload)}.signature"
-
-
-def test_oidc_callback_rejects_id_token_with_wrong_audience(monkeypatch):
-    original = (
-        settings.oidc_issuer,
-        settings.oidc_client_id,
-        settings.oidc_client_secret,
-        settings.oidc_redirect_uri,
-    )
-    object.__setattr__(settings, "oidc_issuer", "https://identity.example.test")
-    object.__setattr__(settings, "oidc_client_id", "simpliscribe")
-    object.__setattr__(settings, "oidc_client_secret", "secret")
-    object.__setattr__(settings, "oidc_redirect_uri", "https://app.example.test/auth/callback")
-
-    class FakeResponse:
-        def __init__(self, payload):
-            self.payload = payload
-
-        def raise_for_status(self):
-            return None
-
-        def json(self):
-            return self.payload
-
-    class FakeClient:
-        def __init__(self, **_):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_):
-            return None
-
-        async def get(self, url, headers=None):
-            return FakeResponse({
-                "issuer": "https://identity.example.test",
-                "authorization_endpoint": "https://identity.example.test/authorize",
-                "token_endpoint": "https://identity.example.test/token",
-                "userinfo_endpoint": "https://identity.example.test/userinfo",
-            })
-
-        async def post(self, url, data):
-            return FakeResponse({"access_token": "token", "id_token": _jwt({"aud": "another-client"})})
-
-    monkeypatch.setattr("simpliscribe.security.httpx.AsyncClient", FakeClient)
-    request = SimpleNamespace(session={"oidc": {"state": "expected-state", "verifier": "verifier-value"}})
-    try:
-        with pytest.raises(HTTPException) as exc_info:
-            asyncio.run(authenticate_oidc_callback(request, "expected-state", "provider-code"))
-        assert exc_info.value.status_code == 401
-    finally:
-        object.__setattr__(settings, "oidc_issuer", original[0])
-        object.__setattr__(settings, "oidc_client_id", original[1])
-        object.__setattr__(settings, "oidc_client_secret", original[2])
-        object.__setattr__(settings, "oidc_redirect_uri", original[3])
