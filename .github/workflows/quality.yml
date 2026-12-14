@@ -47,12 +47,23 @@ jobs:
       - name: Run synthetic golden quality gate
         env:
           INFERENCE_PROVIDER: fallback
+          CONSENSUS_MODE: ocr_only
         run: >-
           python -m simpliscribe.benchmark
           --cases data/golden_cases.v1.json
           --output data/benchmark_runs/ci.json
           --min-f1 0.85
           --max-hallucination-rate 0.10
+      - name: Run hard-text regression gate
+        env:
+          INFERENCE_PROVIDER: fallback
+          CONSENSUS_MODE: ocr_only
+        run: >-
+          python -m simpliscribe.benchmark
+          --cases data/eval_hard_text.v1.json
+          --output data/benchmark_runs/ci_hard_text.json
+          --min-f1 0.95
+          --max-hallucination-rate 0.05
 
   docker-image:
     runs-on: ubuntu-latest
