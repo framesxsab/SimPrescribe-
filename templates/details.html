@@ -27,18 +27,29 @@
 <body class="min-h-screen bg-slate-50 text-slate-900">
     {% set current = 'details' %}
     {% include "partials/nav.html" %}
-    <main id="main-content" class="max-w-7xl mx-auto px-6 py-10">
+    <main id="main-content" class="{% if has_provenance_canvas %}max-w-[92rem]{% else %}max-w-7xl{% endif %} mx-auto px-6 py-10">
       {% set pipeline = analysis.pipeline or {} %}
       <div class="mb-6 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm text-amber-900">
-        {% if user and user.role == 'patient' and analysis.patient_review_status in ['confirmed','corrected'] %}
-        <strong>Confirmation saved.</strong> Keep the original prescription nearby. A pharmacist must verify it before fulfilling an order.
-        {% else %}
-        <strong>Please check this list.</strong> Compare every medicine and instruction with the original prescription before you rely on it. A pharmacist will verify it before an order.
-        {% endif %}
-        {% if user and user.role in ['admin', 'reviewer', 'auditor'] and (pipeline.degraded or pipeline.error_code or pipeline.warnings) %}
-        <p class="mt-2 text-xs text-amber-800">Staff note: this result may need additional review.</p>
+        <strong>Please check this list.</strong> Compare every medicine and instruction with the original prescription before you rely on it.
+        {% if pipeline.degraded or pipeline.error_code or pipeline.warnings %}
+        <p class="mt-2 text-xs text-amber-800">Note: this result may need additional review.</p>
         {% endif %}
       </div>
+
+      {% if pipeline.duplicate_salt_warnings %}
+      <div id="duplicate-salt-banner" role="alert" class="mb-6 rounded-2xl border border-rose-300 bg-rose-50 px-5 py-4 text-sm text-rose-900">
+        <strong>Duplicate active ingredient detected — verify with pharmacist/clinician.</strong>
+        <ul class="mt-2 list-disc space-y-1 pl-5 text-xs">
+          {% for dup in pipeline.duplicate_salt_warnings %}
+          <li>
+            <span class="font-bold">{{ dup.display_salt }}</span>
+            shared across:
+            {% for item in dup.medications %}{{ item.name }}{% if item.strength and item.strength != 'N/A' %} ({{ item.strength }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}{% if dup.cumulative_strength_mg is not none %} — combined single-dose total {{ dup.cumulative_strength_mg }} mg{% endif %}.
+          </li>
+          {% endfor %}
+        </ul>
+      </div>
+      {% endif %}
 
         <!-- Page Header -->
         <div class="mb-8 flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
@@ -98,10 +109,42 @@
             </span>
         </div>
 
-        <section class="grid gap-8 xl:grid-cols-[1fr_320px]">
+        <section class="grid gap-8 {% if has_provenance_canvas %}xl:grid-cols-[minmax(360px,430px)_minmax(0,1fr)_310px]{% else %}xl:grid-cols-[1fr_320px]{% endif %}">
+
+            {% if has_provenance_canvas %}
+            <section id="provenance-canvas-panel" aria-labelledby="provenance-canvas-heading" class="provenance-panel no-print">
+                <div class="provenance-panel-header">
+                    <div>
+                        <h2 id="provenance-canvas-heading" class="font-bold text-slate-900 text-sm">Source Scan Provenance</h2>
+                        <p class="text-xs text-slate-600 mt-0.5">Select a box or medication row to inspect OCR alignment.</p>
+                    </div>
+                    <div class="bbox-legend" aria-label="Bounding box status legend">
+                        <span class="bbox-legend-pill bbox-legend-verified">Matched</span>
+                        <span class="bbox-legend-pill bbox-legend-warning">Needs review</span>
+                        <span class="bbox-legend-pill bbox-legend-danger">LASA / Conflict / Flag</span>
+                    </div>
+                </div>
+                <div class="bbox-toolbar" role="toolbar" aria-label="Prescription scan controls">
+                    <div class="bbox-toolbar-group">
+                        <button type="button" id="bbox-zoom-out" class="bbox-btn" aria-label="Zoom out">−</button>
+                        <span id="bbox-zoom-level" class="bbox-zoom-readout" aria-live="polite">100%</span>
+                        <button type="button" id="bbox-zoom-in" class="bbox-btn" aria-label="Zoom in">+</button>
+                        <button type="button" id="bbox-zoom-reset" class="bbox-btn" aria-label="Reset zoom to fit">Reset Fit</button>
+                    </div>
+                    <button type="button" id="bbox-toggle-ocr" class="bbox-btn bbox-btn-toggle" aria-pressed="false">All OCR Lines</button>
+                </div>
+                <div id="bbox-viewport" class="bbox-viewport" tabindex="0" aria-label="Prescription scan viewport">
+                    <div id="bbox-stage" class="bbox-stage">
+                        <img id="bbox-source-img" src="/api/analyses/{{ analysis.id }}/source-image" alt="Uploaded prescription scan for {{ analysis.filename }}" class="bbox-source-img"/>
+                        <svg id="bbox-overlay" class="bbox-overlay" viewBox="0 0 1000 1000" preserveAspectRatio="none" role="group" aria-label="Detected medication and OCR regions"></svg>
+                    </div>
+                </div>
+                <p id="bbox-status" class="sr-only" aria-live="polite"></p>
+            </section>
+            {% endif %}
 
             <!-- Medications Table -->
-            <div>
+            <div class="min-w-0">
                 <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
                     <div class="px-6 py-4 border-b border-slate-100 bg-slate-50/80">
                             <h2 class="font-bold text-slate-900">Medicine list</h2>
@@ -123,12 +166,44 @@
                             <tbody class="divide-y divide-slate-100">
                                 {% if analysis.medications %}
                                 {% for med in analysis.medications %}
-                                <tr class="hover:bg-slate-50/60 transition-colors">
+                                <tr class="med-sync-row hover:bg-slate-50/60 transition-colors" data-med-index="{{ loop.index0 }}" tabindex="0">
                                     <td data-label="Medicine" class="px-6 py-4 align-top">
                                         <div class="font-bold text-slate-900 text-sm">{{ med.name }}</div>
                                         <div class="text-[10px] uppercase tracking-wide font-semibold text-slate-500 mt-0.5">{{ med.type }}</div>
+                                        {% if med.match_method == 'fuzzy_ocr' and med.raw_extracted_name %}
+                                        <div class="mt-1 text-[10px] text-slate-600">OCR text: {{ med.raw_extracted_name }}</div>
+                                        {% endif %}
+                                        {% if med.consensus_status == 'agreed' %}
+                                        <div class="consensus-badge consensus-badge-agreed">Agreed (OCR + Vision)</div>
+                                        {% elif med.consensus_status == 'conflict' %}
+                                        <div class="consensus-badge consensus-badge-conflict">Engine Disagreement</div>
+                                        {% elif med.consensus_status == 'ocr_only' %}
+                                        <div class="consensus-badge consensus-badge-single">OCR Only</div>
+                                        {% elif med.consensus_status == 'vlm_only' %}
+                                        <div class="consensus-badge consensus-badge-single">Vision Only</div>
+                                        {% endif %}
+                                        {% if med.consensus_diff %}
+                                        <div class="consensus-table-diff">
+                                            {% for diff_field, pair in med.consensus_diff.items() %}
+                                            <div><strong>{{ diff_field|title }}:</strong> OCR "{{ pair.ocr }}" vs Vision "{{ pair.vlm }}"</div>
+                                            {% endfor %}
+                                        </div>
+                                        {% endif %}
+                                        {% if med.lasa_risk %}
+                                        <div class="mt-1.5 inline-block rounded-md border border-amber-300 bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                                          LASA risk{% if med.lasa_neighbors %}: verify vs {% for neighbor in med.lasa_neighbors[:2] %}{{ neighbor.name }}{% if neighbor.composition %} [{{ neighbor.composition }}]{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}
+                                        </div>
+                                        {% endif %}
                                         {% if med.requires_review %}
                                         <div class="mt-1 text-[10px] font-bold uppercase tracking-wide text-amber-700">Needs review</div>
+                                        {% endif %}
+                                        {% if med.dosing_flags %}
+                                        {% for flag in med.dosing_flags %}
+                                        <div class="dosing-flag-badge">{{ flag }}</div>
+                                        {% endfor %}
+                                        {% endif %}
+                                        {% if med.patient_entered %}
+                                        <div class="mt-1 text-[10px] font-bold text-amber-700">Patient-entered, not OCR-verified</div>
                                         {% endif %}
                                         {% if med.category and med.category != 'General' %}
                                         <div class="text-[10px] text-slate-500 mt-0.5">{{ med.category }}</div>
@@ -142,8 +217,36 @@
                                             {{ med.dosage or 'N/A' }}
                                         </span>
                                     </td>
-                                    <td data-label="How often" class="px-6 py-4 align-top text-sm font-medium text-slate-800">{{ med.frequency or 'N/A' }}</td>
-                                    <td data-label="How long" class="px-6 py-4 align-top text-sm font-medium text-slate-800 whitespace-nowrap">{{ med.duration or 'N/A' }}</td>
+                                    <td data-label="How often" class="px-6 py-4 align-top text-sm font-medium text-slate-800">
+                                        <div>
+                                            <div>{{ med.frequency or 'N/A' }}</div>
+                                            {% if med.sig %}
+                                            <div class="sig-bar" aria-label="Daily dosing slots">
+                                                <span class="sig-slot {% if med.sig.morning %}sig-slot-active{% else %}sig-slot-inactive{% endif %}" title="Morning">M: {{ med.sig.morning }}</span>
+                                                <span class="sig-slot {% if med.sig.afternoon %}sig-slot-active{% else %}sig-slot-inactive{% endif %}" title="Afternoon">A: {{ med.sig.afternoon }}</span>
+                                                <span class="sig-slot {% if med.sig.evening %}sig-slot-active{% else %}sig-slot-inactive{% endif %}" title="Evening">E: {{ med.sig.evening }}</span>
+                                                <span class="sig-slot {% if med.sig.night %}sig-slot-active{% else %}sig-slot-inactive{% endif %}" title="Night">N: {{ med.sig.night }}</span>
+                                            </div>
+                                            {% if med.sig.timing_label %}
+                                            <div>
+                                                <span class="sig-pill {% if med.sig.is_sos or med.sig.is_stat %}sig-pill-sos{% elif med.sig.is_bedtime and med.sig.meal_relation == 'any' %}sig-pill-bedtime{% else %}sig-pill-meal{% endif %}">{{ med.sig.timing_label }}</span>
+                                            </div>
+                                            {% endif %}
+                                            {% endif %}
+                                        </div>
+                                    </td>
+                                    <td data-label="How long" class="px-6 py-4 align-top text-sm font-medium text-slate-800 whitespace-nowrap">
+                                        <div>
+                                            <div>{{ med.duration or 'N/A' }}</div>
+                                            {% if med.sig %}
+                                            {% if med.sig.total_units is not none %}
+                                            <div class="sig-units">{{ med.sig.total_units }} unit{% if med.sig.total_units != 1 %}s{% endif %} total</div>
+                                            {% elif med.sig.is_sos %}
+                                            <div class="sig-units">As needed (variable units)</div>
+                                            {% endif %}
+                                            {% endif %}
+                                        </div>
+                                    </td>
                                     <td class="px-6 py-4 align-top text-xs text-slate-500 leading-relaxed max-w-[220px]">{{ med.insight or '—' }}</td>
                                 </tr>
                                 {% endfor %}
@@ -166,7 +269,7 @@
                 {% if analysis.medications %}
                 <div class="mt-8 space-y-4">
                     {% for med in analysis.medications %}
-                    {% if med.substitutes or med.uses or med.side_effects or med.chemical_class or med.therapeutic_class or med.web_alternatives or med.alternatives_lookup %}
+                    {% if med.substitutes or med.uses or med.side_effects or med.chemical_class or med.therapeutic_class %}
                     <details class="group bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
                         <summary class="flex items-center justify-between px-6 py-4 cursor-pointer hover:bg-slate-50 transition-colors list-none">
                             <div class="flex items-center gap-3">
@@ -199,32 +302,6 @@
                                     {% endfor %}
                                 </div>
                             </div>
-                            {% elif med.alternatives_lookup and med.alternatives_lookup.skipped_reason == 'lookup_disabled' %}
-                            <div class="rounded-xl bg-slate-50 border border-slate-100 p-4">
-                                <p class="text-[10px] uppercase font-bold text-slate-500 tracking-wider mb-2">If this medicine is unavailable</p>
-                                <p class="text-xs text-slate-600">No additional options are listed. Ask a pharmacist for help.</p>
-                            </div>
-                            {% elif med.alternatives_lookup and med.alternatives_lookup.skipped_reason == 'no_validated_candidates' %}
-                            <div class="rounded-xl bg-slate-50 border border-slate-100 p-4">
-                                <p class="text-[10px] uppercase font-bold text-slate-500 tracking-wider mb-2">If this medicine is unavailable</p>
-                                <p class="text-xs text-slate-600">No additional options could be verified.</p>
-                            </div>
-                            {% endif %}
-                            {% if med.web_alternatives %}
-                            <div class="rounded-xl bg-indigo-50 border border-indigo-100 p-4">
-                                <p class="text-[10px] uppercase font-bold text-indigo-600 tracking-wider mb-2">Other options to discuss ({{ med.web_alternatives|length }})</p>
-                                <ul class="space-y-1.5">
-                                    {% for item in med.web_alternatives %}
-                                    <li class="text-sm text-slate-700">
-                                        <span class="font-semibold text-slate-900">{{ item.name }}</span>
-                                        {% if item.url %}
-                                        <a href="{{ item.url }}" target="_blank" rel="noopener noreferrer" class="text-indigo-600 hover:underline text-xs">source</a>
-                                        {% endif %}
-                                    </li>
-                                    {% endfor %}
-                                </ul>
-                                <p class="mt-2 text-xs text-indigo-700">Sourced from a model or web search — not recommendations. Verify with a prescriber before any change.</p>
-                            </div>
                             {% endif %}
                             {% if med.uses %}
                             <div class="rounded-xl bg-slate-50 border border-slate-100 p-4">
@@ -256,21 +333,12 @@
 
             <!-- Sidebar -->
             <aside class="space-y-5 no-print">
-                {% if show_patient_marketplace %}
-                <section id="medicine-marketplace" class="rounded-2xl border border-teal-200 bg-teal-50 p-5 shadow-sm">
-                    <h2 class="text-sm font-bold text-slate-900">{{ 'Ready to find a pharmacy' if analysis.patient_review_status in ['confirmed','corrected'] else 'Confirm your medicine list' }}</h2>
-                    <p class="mt-2 text-xs leading-5 text-slate-600">{{ 'Your confirmation is saved. A pharmacist will verify the original prescription before fulfilling an order.' if analysis.patient_review_status in ['confirmed','corrected'] else 'Compare each field with the original. Your changes are saved as your review and must still be checked by a pharmacist.' }}</p>
-                    {% if analysis.patient_review_status not in ['confirmed','corrected'] %}
-                    <div id="patient-review-medications" class="mt-4 space-y-4">{% for med in analysis.medications %}<fieldset class="rounded-xl border border-teal-200 bg-white p-3" data-index="{{ loop.index0 }}"><legend class="px-1 text-xs font-bold text-teal-800">Medicine {{ loop.index }}</legend>{% for field in ['name','type','dosage','frequency','duration'] %}<label class="mt-2 block text-[10px] font-bold uppercase text-slate-500">{{ field }}<input data-field="{{ field }}" value="{{ med[field] or '' }}" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs normal-case"></label>{% endfor %}<label class="mt-3 block text-xs"><input type="checkbox" data-generic-inquiry> Ask the pharmacist about generic information</label></fieldset>{% endfor %}</div>
-                    <div class="mt-4 grid grid-cols-2 gap-2"><button type="button" data-patient-status="confirmed" class="rounded-lg bg-teal-700 px-3 py-2 text-xs font-bold text-white">Confirm unchanged</button><button type="button" data-patient-status="corrected" class="rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white">Save edits and confirm</button></div>
-                    {% else %}
-                    <div id="patient-review-medications" class="mt-4 space-y-2">{% for med in analysis.medications %}<label class="block rounded-lg bg-white p-3 text-xs" data-index="{{ loop.index0 }}"><span class="font-semibold">{{ med.name }}</span><span class="mt-1 block"><input type="checkbox" data-generic-inquiry> Ask pharmacist about generic information</span></label>{% endfor %}</div>
-                    {% endif %}
-                    <button id="find-pharmacies" type="button" class="mt-3 w-full rounded-lg border border-teal-700 px-3 py-2 text-xs font-bold text-teal-800 {% if analysis.patient_review_status not in ['confirmed','corrected'] %}hidden{% endif %}">Find pharmacies near me</button>
-                    {% if not user %}
-                    <p class="mt-3 text-xs text-slate-600">To place an order, <a href="/login" class="font-bold text-teal-700 hover:underline">sign in</a> or <a href="/register/patient" class="font-bold text-teal-700 hover:underline">register</a> as a patient.</p>
-                    {% endif %}
-                    <p id="patient-message" class="mt-3 text-xs font-semibold" role="status"></p><div id="pharmacy-results" class="mt-4 space-y-3"></div>
+                {% if analysis.raw_text %}
+                <section class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+                    <a href="/api/analyses/{{ analysis.id }}/source" target="_blank" rel="noopener" class="inline-flex items-center gap-1.5 text-xs font-bold text-teal-700 hover:underline">
+                        <span class="material-symbols-outlined text-sm">open_in_new</span>
+                        Open original prescription
+                    </a>
                 </section>
                 {% endif %}
                 {% if can_edit %}
@@ -279,13 +347,35 @@
                     <p class="mt-2 text-xs leading-5 text-slate-600">Correct extracted fields against the original prescription, then record a review outcome.</p>
                     <div id="review-medications" class="mt-4 space-y-4">
                         {% for med in analysis.medications %}
-                        <fieldset class="rounded-xl border border-teal-200 bg-white p-3" data-medication-index="{{ loop.index0 }}">
+                        {% set med_index = loop.index0 %}
+                        <fieldset class="rounded-xl border border-teal-200 bg-white p-3" data-medication-index="{{ med_index }}">
                             <legend class="px-1 text-xs font-bold text-teal-800">Medication {{ loop.index }}</legend>
                             {% for field in ['name', 'type', 'dosage', 'frequency', 'duration'] %}
                             <label class="mt-2 block text-[10px] font-bold uppercase tracking-wide text-slate-500">{{ field }}
                                 <input data-field="{{ field }}" value="{{ med[field] or '' }}" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs normal-case tracking-normal text-slate-900">
                             </label>
                             {% endfor %}
+                            {% if med.consensus_diff %}
+                            <div class="consensus-diff-panel" data-consensus-panel="{{ med_index }}">
+                                <p class="consensus-diff-title">Engine Disagreement — Choose Reading</p>
+                                <div class="consensus-diff-grid">
+                                    {% for diff_field, pair in med.consensus_diff.items() %}
+                                    <div class="consensus-diff-card">
+                                        <div class="consensus-diff-field">{{ diff_field }}</div>
+                                        <div class="consensus-diff-reads">
+                                            <span><strong>OCR read:</strong> {{ pair.ocr }}</span>
+                                            <span><strong>Vision read:</strong> {{ pair.vlm }}</span>
+                                        </div>
+                                        <div class="consensus-diff-actions">
+                                            <button type="button" class="consensus-pick-btn" data-consensus-apply="true" data-med-index="{{ med_index }}" data-field="{{ diff_field }}" data-source="ocr" data-value="{{ pair.ocr }}" aria-pressed="false" aria-label="Use OCR reading for {{ med.name }} {{ diff_field }}: {{ pair.ocr }}">Use OCR</button>
+                                            <button type="button" class="consensus-pick-btn" data-consensus-apply="true" data-med-index="{{ med_index }}" data-field="{{ diff_field }}" data-source="vlm" data-value="{{ pair.vlm }}" aria-pressed="false" aria-label="Use Vision reading for {{ med.name }} {{ diff_field }}: {{ pair.vlm }}">Use Vision</button>
+                                        </div>
+                                    </div>
+                                    {% endfor %}
+                                </div>
+                                <p class="consensus-diff-status" role="status" aria-live="polite"></p>
+                            </div>
+                            {% endif %}
                         </fieldset>
                         {% endfor %}
                     </div>
@@ -296,10 +386,8 @@
                         <button type="button" data-review-status="rejected" class="col-span-2 rounded-lg border border-red-300 bg-white px-3 py-2 text-xs font-bold text-red-700">Reject as unreadable</button>
                     </div>
                 </section>
-                {% elif user and user.role == 'auditor' %}
-                <section class="rounded-2xl border border-amber-200 bg-amber-50 p-5 text-xs leading-5 text-amber-900">Auditor access is read-only. A reviewer must record corrections and outcomes.</section>
                 {% endif %}
-                {% if user and user.role in ['admin', 'reviewer', 'auditor'] and analysis.raw_text %}
+                {% if analysis.raw_text %}
                 <section class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
                     <h2 class="text-sm font-bold text-slate-900 flex items-center gap-2">
                         <span class="material-symbols-outlined text-base text-slate-500">document_scanner</span>
@@ -314,7 +402,6 @@
                     <p class="text-sm text-slate-600 mt-2">{{ analysis.pack_size }} {% if analysis.manufacturer %}· {{ analysis.manufacturer }}{% endif %}</p>
                 </section>
                 {% endif %}
-                {% if user and user.role in ['admin', 'reviewer', 'auditor'] %}
                 <section class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
                     <h2 class="text-sm font-bold text-slate-900 mb-3">Quick Stats</h2>
                     <div class="space-y-2 text-sm">
@@ -336,36 +423,15 @@
                         </div>
                     </div>
                 </section>
-                {% endif %}
             </aside>
         </section>
     </main>
     <script src="/static/workspace.js"></script>
+    {% if has_provenance_canvas %}
+    <script id="provenance-data" type="application/json">{{ provenance_json|safe }}</script>
+    <script src="/static/bbox_canvas.js"></script>
+    {% endif %}
     <script>
-      const patientMessage = document.getElementById('patient-message');
-      const patientRows = () => [...document.querySelectorAll('#patient-review-medications [data-index]')];
-      document.querySelectorAll('[data-patient-status]').forEach(button => button.addEventListener('click', async () => {
-        const medications = patientRows().map(row => Object.fromEntries([...row.querySelectorAll('[data-field]')].map(input => [input.dataset.field, input.value])));
-        const response = await fetch('/api/analyses/{{ analysis.id }}/patient-review', {method:'PATCH', headers:{'Content-Type':'application/json','X-CSRF-Token':'{{ csrf_token }}'}, body:JSON.stringify({status:button.dataset.patientStatus, medications})});
-        const payload = await response.json(); if (!response.ok) { patientMessage.textContent = payload.detail || 'Confirmation failed.'; return; }
-        patientMessage.textContent = 'Your medicine list is confirmed. You can now find nearby pharmacies.'; document.getElementById('find-pharmacies').classList.remove('hidden');
-      }));
-      document.getElementById('find-pharmacies')?.addEventListener('click', async () => {
-        const response = await fetch('/api/analyses/{{ analysis.id }}/pharmacies'), payload = await response.json();
-        if (!response.ok) { patientMessage.textContent = payload.detail || 'Could not find pharmacies.'; return; }
-        const target = document.getElementById('pharmacy-results'); target.replaceChildren();
-        payload.pharmacies.forEach(pharmacy => { const card=document.createElement('div'); card.className='rounded-xl border border-teal-200 bg-white p-3 text-xs';
-          const title=document.createElement('p'); title.className='font-bold text-sm'; title.textContent=pharmacy.business_name; card.append(title);
-          const availability=document.createElement('p'); availability.className='mt-1 text-slate-600'; availability.textContent=`${pharmacy.available_count}/${pharmacy.availability.length} requested medicines currently listed · ${pharmacy.exact_pin?'Matches your PIN':'Serves your PIN area'}`; card.append(availability);
-          const mode=document.createElement('select'); mode.className='mt-2 w-full rounded-lg border p-2'; if(pharmacy.supports_pickup)mode.add(new Option('Pickup','pickup')); if(pharmacy.supports_delivery)mode.add(new Option('Local delivery','delivery')); card.append(mode);
-          const address=document.createElement('textarea'); address.className='mt-2 hidden w-full rounded-lg border p-2'; address.placeholder='Delivery address'; mode.addEventListener('change',()=>address.classList.toggle('hidden',mode.value!=='delivery')); card.append(address);
-          const order=document.createElement('button'); order.className='mt-2 w-full rounded-lg bg-teal-700 px-3 py-2 font-bold text-white'; order.textContent='Request pharmacist quote'; order.addEventListener('click',async()=>{if(order.disabled)return;order.disabled=true;order.textContent='Submitting…';try{const generic_inquiries=patientRows().filter(r=>r.querySelector('[data-generic-inquiry]').checked).map(r=>Number(r.dataset.index));const r=await fetch('/api/orders',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':'{{ csrf_token }}'},body:JSON.stringify({analysis_id:'{{ analysis.id }}',pharmacy_id:pharmacy.id,fulfillment_mode:mode.value,delivery_address:address.value,generic_inquiries})}),p=await r.json();if(!r.ok)throw new Error(p.detail||'Order request failed.');location.href='/orders/'+p.id}catch(error){patientMessage.textContent=error.message;order.disabled=false;order.textContent='Request pharmacist quote'}}); card.append(order); target.append(card); });
-        if (!payload.pharmacies.length) patientMessage.textContent='No approved pharmacy currently serves your PIN.';
-      });
-      if (location.hash === '#medicine-marketplace') {
-        const findButton = document.getElementById('find-pharmacies');
-        if (findButton && !findButton.classList.contains('hidden')) findButton.click();
-      }
       document.querySelectorAll('[data-review-status]').forEach((button) => {
         button.addEventListener('click', async () => {
           const medications = [...document.querySelectorAll('[data-medication-index]')].map((group) => {

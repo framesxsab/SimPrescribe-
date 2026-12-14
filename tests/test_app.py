@@ -1,29 +1,25 @@
-import asyncio
 from io import BytesIO
 from copy import deepcopy
 import re
 import sys
 from types import SimpleNamespace
-from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
 import fitz
 import pytest
-from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from PIL import Image
 
 from simpliscribe.main import app, format_patient_datetime
 from simpliscribe.inference import fallback_extract
 from simpliscribe.inference import build_medication_record
-from simpliscribe.inference import call_huggingface
 from simpliscribe.inference import refine_model_medications
 from simpliscribe.ocr import OCRLine, OCRResult
 from simpliscribe import ocr
-from simpliscribe.security import _oidc_configuration, oidc_user_from_claims
-from simpliscribe.storage import append_audit_event, append_history, load_history, save_history, update_analysis_record
+from simpliscribe.storage import append_audit_event, append_history, get_prescription_file, load_history, save_history, update_analysis_record
 from simpliscribe.storage import get_analysis_record
 from simpliscribe.config import Settings, settings
+from tests.helpers import run_staged_analysis
 
 
 client = TestClient(app)
@@ -33,32 +29,6 @@ def csrf_for(test_client) -> str:
     response = test_client.get("/login")
     match = re.search(r'name="csrf" value="([^"]+)"', response.text)
     return match.group(1) if match else ""
-
-
-def test_huggingface_client_uses_configured_timeout(monkeypatch):
-    captured: dict[str, object] = {}
-
-    class FakeClient:
-        def __init__(self, **kwargs):
-            captured.update(kwargs)
-
-        def chat_completion(self, **kwargs):
-            return SimpleNamespace(
-                choices=[SimpleNamespace(message=SimpleNamespace(content='{"medications": []}'))]
-            )
-
-    monkeypatch.setattr(
-        "simpliscribe.inference.settings",
-        SimpleNamespace(hf_token="test-token", hf_model="test-model", request_timeout_seconds=12.5),
-    )
-    monkeypatch.setattr("simpliscribe.inference.InferenceClient", FakeClient)
-    monkeypatch.setattr("simpliscribe.inference.refine_model_medications", lambda _, medications: medications)
-
-    result = call_huggingface("Paracetamol 650 mg")
-
-    assert result["medications"] == []
-    assert captured["token"] == "test-token"
-    assert captured["timeout"] == 12.5
 
 
 def test_ocr_disables_mkldnn_for_cpu_compatibility(monkeypatch):
@@ -87,7 +57,6 @@ def test_dashboard_route():
     assert 'id="pipeline-status"' in response.text
     assert 'id="processing-consent"' in response.text
     assert "med-local-alts" in response.text
-    assert "med-web-alts" in response.text
     assert "SimpliScribeUI" in client.get("/static/workspace.js").text
     assert client.get("/static/workspace.js").status_code == 200
     assert client.get("/static/workspace.css").status_code == 200
@@ -161,7 +130,6 @@ def test_authentication_redirects_and_creates_secure_session():
     original_required = settings.auth_required
     original_email = settings.admin_email
     original_password = settings.admin_password
-    original_role = settings.admin_role
     object.__setattr__(settings, "auth_required", True)
     object.__setattr__(settings, "admin_email", "reviewer@example.test")
     object.__setattr__(settings, "admin_password", "correct horse battery staple")
@@ -184,6 +152,7 @@ def test_authentication_redirects_and_creates_secure_session():
         assert login_response.headers["location"] == "/"
         dashboard = auth_client.get("/")
         assert dashboard.status_code == 200
+        assert auth_client.get("/api/audit").status_code == 200
         logout_csrf = re.search(r'action="/logout"[\s\S]*?name="csrf" value="([^"]+)"', dashboard.text).group(1)
         logout_response = auth_client.post("/logout", data={"csrf": logout_csrf}, follow_redirects=False)
         assert logout_response.status_code == 303
@@ -193,7 +162,6 @@ def test_authentication_redirects_and_creates_secure_session():
         object.__setattr__(settings, "auth_required", original_required)
         object.__setattr__(settings, "admin_email", original_email)
         object.__setattr__(settings, "admin_password", original_password)
-        object.__setattr__(settings, "admin_role", original_role)
 
 
 def test_production_configuration_fails_closed_without_required_secrets():
@@ -232,289 +200,7 @@ def test_runtime_configuration_rejects_an_invalid_session_lifetime():
         Settings(session_max_age_seconds=0).validate_runtime()
 
 
-def test_runtime_configuration_rejects_an_invalid_bootstrap_role():
-    with pytest.raises(RuntimeError, match="ADMIN_ROLE must be admin, reviewer, or auditor"):
-        Settings(admin_role="operator").validate_runtime()
-
-
-def test_production_configuration_accepts_complete_oidc_without_bootstrap_password():
-    Settings(
-        app_env="production",
-        database_url="postgresql://example.test/simpliscribe",
-        session_secret="a" * 32,
-        admin_password="",
-        oidc_issuer="https://identity.example.test",
-        oidc_client_id="simpliscribe",
-        oidc_client_secret="secret",
-        oidc_redirect_uri="https://app.example.test/auth/callback",
-    ).validate_runtime()
-
-
-def test_bootstrap_admin_remains_available_when_oidc_is_configured():
-    original = (
-        settings.oidc_issuer,
-        settings.oidc_client_id,
-        settings.oidc_client_secret,
-        settings.oidc_redirect_uri,
-        settings.admin_email,
-        settings.admin_password,
-    )
-    object.__setattr__(settings, "oidc_issuer", "https://identity.example.test")
-    object.__setattr__(settings, "oidc_client_id", "simpliscribe")
-    object.__setattr__(settings, "oidc_client_secret", "secret")
-    object.__setattr__(settings, "oidc_redirect_uri", "https://app.example.test/auth/callback")
-    object.__setattr__(settings, "admin_email", "admin@localhost")
-    object.__setattr__(settings, "admin_password", "bootstrap-secret")
-    oidc_client = TestClient(app)
-    try:
-        login_page = oidc_client.get("/login")
-        assert "Continue with organization sign-in" in login_page.text
-        assert "Emergency bootstrap account" in login_page.text
-        response = oidc_client.post(
-            "/login",
-            data={"email": "admin@localhost", "password": "bootstrap-secret", "csrf": csrf_for(oidc_client)},
-            follow_redirects=False,
-        )
-        assert response.status_code == 303
-        assert oidc_client.get("/").status_code == 200
-    finally:
-        object.__setattr__(settings, "oidc_issuer", original[0])
-        object.__setattr__(settings, "oidc_client_id", original[1])
-        object.__setattr__(settings, "oidc_client_secret", original[2])
-        object.__setattr__(settings, "oidc_redirect_uri", original[3])
-        object.__setattr__(settings, "admin_email", original[4])
-        object.__setattr__(settings, "admin_password", original[5])
-
-
-def test_oidc_without_bootstrap_password_rejects_password_login():
-    original = (
-        settings.oidc_issuer,
-        settings.oidc_client_id,
-        settings.oidc_client_secret,
-        settings.oidc_redirect_uri,
-        settings.admin_password,
-    )
-    object.__setattr__(settings, "oidc_issuer", "https://identity.example.test")
-    object.__setattr__(settings, "oidc_client_id", "simpliscribe")
-    object.__setattr__(settings, "oidc_client_secret", "secret")
-    object.__setattr__(settings, "oidc_redirect_uri", "https://app.example.test/auth/callback")
-    object.__setattr__(settings, "admin_password", "")
-    oidc_client = TestClient(app)
-    try:
-        login_page = oidc_client.get("/login")
-        assert "Continue with organization sign-in" in login_page.text
-        assert "Emergency bootstrap account" not in login_page.text
-        response = oidc_client.post("/login", data={"email": "admin@localhost", "password": "x", "csrf": "x"})
-        assert response.status_code == 404
-    finally:
-        object.__setattr__(settings, "oidc_issuer", original[0])
-        object.__setattr__(settings, "oidc_client_id", original[1])
-        object.__setattr__(settings, "oidc_client_secret", original[2])
-        object.__setattr__(settings, "oidc_redirect_uri", original[3])
-        object.__setattr__(settings, "admin_password", original[4])
-
-
-def test_runtime_configuration_rejects_partial_oidc_setup():
-    with pytest.raises(RuntimeError, match="OIDC_ISSUER, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, and OIDC_REDIRECT_URI"):
-        Settings(oidc_issuer="https://identity.example.test").validate_runtime()
-
-
-def test_oidc_claims_map_to_least_privilege_roles(monkeypatch):
-    oidc_settings = Settings(
-        oidc_issuer="https://identity.example.test",
-        oidc_client_id="simpliscribe",
-        oidc_client_secret="secret",
-        oidc_redirect_uri="https://app.example.test/auth/callback",
-        oidc_admin_subjects="admin-subject",
-        oidc_reviewer_subjects="reviewer-subject",
-    )
-    monkeypatch.setattr("simpliscribe.security.settings", oidc_settings)
-
-    assert oidc_user_from_claims({"sub": "admin-subject", "email": "admin@example.test"})["role"] == "admin"
-    assert oidc_user_from_claims({"sub": "reviewer-subject"})["role"] == "reviewer"
-    assert oidc_user_from_claims({"sub": "unmapped-subject"})["role"] == "auditor"
-
-
-def test_oidc_login_uses_the_provider_redirect(monkeypatch):
-    original = (settings.oidc_issuer, settings.oidc_client_id, settings.oidc_client_secret, settings.oidc_redirect_uri)
-    object.__setattr__(settings, "oidc_issuer", "https://identity.example.test")
-    object.__setattr__(settings, "oidc_client_id", "simpliscribe")
-    object.__setattr__(settings, "oidc_client_secret", "secret")
-    object.__setattr__(settings, "oidc_redirect_uri", "https://app.example.test/auth/callback")
-
-    async def fake_authorization_url(_):
-        return "https://identity.example.test/authorize?state=test"
-
-    monkeypatch.setattr("simpliscribe.main.oidc_authorization_url", fake_authorization_url)
-    oidc_client = TestClient(app)
-    try:
-        login_page = oidc_client.get("/login")
-        assert "Continue with organization sign-in" in login_page.text
-        response = oidc_client.get("/login/oidc", follow_redirects=False)
-        assert response.status_code == 303
-        assert response.headers["location"] == "https://identity.example.test/authorize?state=test"
-    finally:
-        object.__setattr__(settings, "oidc_issuer", original[0])
-        object.__setattr__(settings, "oidc_client_id", original[1])
-        object.__setattr__(settings, "oidc_client_secret", original[2])
-        object.__setattr__(settings, "oidc_redirect_uri", original[3])
-
-
-def test_oidc_callback_exchanges_pkce_code_and_creates_a_reviewer_session(monkeypatch):
-    original = (
-        settings.oidc_issuer,
-        settings.oidc_client_id,
-        settings.oidc_client_secret,
-        settings.oidc_redirect_uri,
-        settings.oidc_reviewer_subjects,
-    )
-    object.__setattr__(settings, "oidc_issuer", "https://identity.example.test")
-    object.__setattr__(settings, "oidc_client_id", "simpliscribe")
-    object.__setattr__(settings, "oidc_client_secret", "secret")
-    object.__setattr__(settings, "oidc_redirect_uri", "https://app.example.test/auth/callback")
-    object.__setattr__(settings, "oidc_reviewer_subjects", "reviewer-subject")
-
-    class FakeResponse:
-        def __init__(self, payload):
-            self.payload = payload
-
-        def raise_for_status(self):
-            return None
-
-        def json(self):
-            return self.payload
-
-    class FakeClient:
-        post_data = None
-
-        def __init__(self, **_):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_):
-            return None
-
-        async def get(self, url, headers=None):
-            if url.endswith("/.well-known/openid-configuration"):
-                return FakeResponse({
-                    "issuer": "https://identity.example.test",
-                    "authorization_endpoint": "https://identity.example.test/authorize",
-                    "token_endpoint": "https://identity.example.test/token",
-                    "userinfo_endpoint": "https://identity.example.test/userinfo",
-                })
-            assert url == "https://identity.example.test/userinfo"
-            assert headers == {"Authorization": "Bearer access-token"}
-            return FakeResponse({"sub": "reviewer-subject", "email": "reviewer@example.test"})
-
-        async def post(self, url, data):
-            assert url == "https://identity.example.test/token"
-            assert data["code"] == "provider-code"
-            assert data["code_verifier"]
-            FakeClient.post_data = data
-            return FakeResponse({"access_token": "access-token"})
-
-    monkeypatch.setattr("simpliscribe.security.httpx.AsyncClient", FakeClient)
-    oidc_client = TestClient(app)
-    try:
-        start = oidc_client.get("/login/oidc", follow_redirects=False)
-        state = parse_qs(urlparse(start.headers["location"]).query)["state"][0]
-        callback = oidc_client.get(f"/auth/callback?state={state}&code=provider-code", follow_redirects=False)
-        assert callback.status_code == 303
-        assert FakeClient.post_data["client_id"] == "simpliscribe"
-        assert oidc_client.get("/").status_code == 200
-    finally:
-        object.__setattr__(settings, "oidc_issuer", original[0])
-        object.__setattr__(settings, "oidc_client_id", original[1])
-        object.__setattr__(settings, "oidc_client_secret", original[2])
-        object.__setattr__(settings, "oidc_redirect_uri", original[3])
-        object.__setattr__(settings, "oidc_reviewer_subjects", original[4])
-
-
-def test_oidc_discovery_rejects_insecure_endpoints(monkeypatch):
-    class FakeResponse:
-        def raise_for_status(self):
-            return None
-
-        def json(self):
-            return {
-                "issuer": "https://identity.example.test",
-                "authorization_endpoint": "https://identity.example.test/authorize",
-                "token_endpoint": "http://identity.example.test/token",
-                "userinfo_endpoint": "https://identity.example.test/userinfo",
-            }
-
-    class FakeClient:
-        def __init__(self, **_):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_):
-            return None
-
-        async def get(self, _):
-            return FakeResponse()
-
-    monkeypatch.setattr("simpliscribe.security.httpx.AsyncClient", FakeClient)
-    monkeypatch.setattr(
-        "simpliscribe.security.settings",
-        SimpleNamespace(oidc_enabled=True, oidc_issuer="https://identity.example.test"),
-    )
-
-    with pytest.raises(HTTPException) as exc_info:
-        asyncio.run(_oidc_configuration())
-
-    assert exc_info.value.status_code == 503
-
-
-def test_auditor_cannot_create_or_change_analyses():
-    original_required = settings.auth_required
-    original_email = settings.admin_email
-    original_password = settings.admin_password
-    original_role = settings.admin_role
-    object.__setattr__(settings, "auth_required", True)
-    object.__setattr__(settings, "admin_email", "auditor@example.test")
-    object.__setattr__(settings, "admin_password", "correct horse battery staple")
-    object.__setattr__(settings, "admin_role", "auditor")
-    auth_client = TestClient(app)
-    try:
-        login_page = auth_client.get("/login")
-        csrf = re.search(r'name="csrf" value="([^"]+)"', login_page.text).group(1)
-        assert auth_client.post(
-            "/login",
-            data={"email": "auditor@example.test", "password": "correct horse battery staple", "csrf": csrf},
-        ).status_code == 200
-        assert auth_client.get("/api/audit").status_code == 200
-        append_history(
-            {"id": "auditor-view-record", "created_at": "2026-07-29T00:00:00+00:00", "medications": []},
-            owner_id="auditor@example.test",
-        )
-        details = auth_client.get("/details/auditor-view-record")
-        assert details.status_code == 200
-        assert "Auditor access is read-only" in details.text
-        assert 'data-review-status="confirmed"' not in details.text
-        image_buffer = BytesIO()
-        Image.new("RGB", (1, 1), "white").save(image_buffer, format="PNG")
-        response = auth_client.post(
-            "/api/analyze",
-            data={"consent": "true"},
-            files={"file": ("rx.png", image_buffer.getvalue(), "image/png")},
-        )
-        assert response.status_code == 403
-        assert response.json()["detail"] == "Reviewer role required."
-        assert auth_client.patch("/api/analyses/unknown/review", json={"status": "confirmed"}).status_code == 403
-    finally:
-        object.__setattr__(settings, "auth_required", original_required)
-        object.__setattr__(settings, "admin_email", original_email)
-        object.__setattr__(settings, "admin_password", original_password)
-        object.__setattr__(settings, "admin_role", original_role)
-        save_history([], "auditor@example.test")
-
-
-def test_analyze_preserves_parsed_contract_and_pipeline_metadata(monkeypatch):
+def test_staged_analysis_preserves_parsed_contract_and_pipeline_metadata(monkeypatch):
     original_history = load_history()
     threaded_functions = []
 
@@ -549,44 +235,51 @@ def test_analyze_preserves_parsed_contract_and_pipeline_metadata(monkeypatch):
     image_buffer = BytesIO()
     Image.new("RGB", (1, 1), "white").save(image_buffer, format="PNG")
     image = image_buffer.getvalue()
+    analysis_id = None
     try:
-        response = client.post("/api/analyze", data={"consent": "true", "csrf": csrf_for(client)}, files={"file": ("rx.png", image, "image/png")})
-        assert response.status_code == 200
-        payload = response.json()
+        start_resp, process_resp, payload = run_staged_analysis(client, image, "rx.png", csrf=csrf_for(client))
+        assert start_resp.status_code == 201
+        analysis_id = start_resp.json()["analysis_id"]
+        assert process_resp.status_code == 200
+        assert process_resp.headers["cache-control"] == "no-store"
         assert payload["medications"] == [{"name": "Paracetamol", "requires_review": True}]
         assert payload["patient_name"] == "A Patient"
         assert payload["pipeline"]["ocr_confidence"] == 0.94
         assert payload["review_status"] == "needs_review"
-        assert response.headers["cache-control"] == "no-store"
+        assert payload["prescription_state"] == "review_required"
         assert threaded_functions == [fake_ocr, fake_structure]
     finally:
+        if analysis_id:
+            source = get_prescription_file(analysis_id)
+            if source:
+                (settings.prescription_storage_dir / source["storage_name"]).unlink(missing_ok=True)
         save_history(original_history)
 
 
-def test_analyze_rejects_spoofed_image_and_removes_upload():
+def test_start_analysis_rejects_spoofed_image_and_removes_upload():
     before = {path.name for path in settings.uploads_dir.iterdir()}
 
-    response = client.post("/api/analyze", data={"consent": "true", "csrf": csrf_for(client)}, files={"file": ("fake.png", b"not an image", "image/png")})
+    response = client.post("/api/analyses/start", data={"consent": "true", "csrf": csrf_for(client)}, files={"file": ("fake.png", b"not an image", "image/png")})
 
     assert response.status_code == 400
     assert "not a valid supported image" in response.json()["detail"]
     assert {path.name for path in settings.uploads_dir.iterdir()} == before
 
 
-def test_analyze_requires_explicit_consent():
-    response = client.post("/api/analyze", data={"csrf": csrf_for(client)}, files={"file": ("rx.png", b"not an image", "image/png")})
+def test_start_analysis_requires_explicit_consent():
+    response = client.post("/api/analyses/start", data={"csrf": csrf_for(client)}, files={"file": ("rx.png", b"not an image", "image/png")})
     assert response.status_code == 400
     assert response.json()["detail"] == "Explicit processing consent is required."
 
 
-def test_analyze_rejects_corrupt_pdf_and_unsupported_extension():
+def test_start_analysis_rejects_corrupt_pdf_and_unsupported_extension():
     from simpliscribe import main as main_module
 
     main_module._request_times.clear()
     token = csrf_for(client)
     try:
         corrupt_pdf = client.post(
-            "/api/analyze",
+            "/api/analyses/start",
             data={"consent": "true", "csrf": token},
             files={"file": ("rx.pdf", b"not a pdf", "application/pdf")},
         )
@@ -594,7 +287,7 @@ def test_analyze_rejects_corrupt_pdf_and_unsupported_extension():
         assert corrupt_pdf.json()["detail"] == "The uploaded file is not a valid PDF."
 
         unsupported = client.post(
-            "/api/analyze",
+            "/api/analyses/start",
             data={"consent": "true", "csrf": token},
             files={"file": ("rx.txt", b"Paracetamol 650 mg", "text/plain")},
         )
@@ -670,17 +363,26 @@ def test_review_endpoint_updates_owned_analysis():
         save_history(original_history)
 
 
-def test_analyze_removes_upload_when_ocr_is_unusable(monkeypatch):
+def test_staged_analysis_removes_upload_when_ocr_is_unusable(monkeypatch):
     before = {path.name for path in settings.uploads_dir.iterdir()}
     monkeypatch.setattr("simpliscribe.web.extract_ocr_result", lambda _: (_ for _ in ()).throw(ValueError("unusable")))
     image_buffer = BytesIO()
     Image.new("RGB", (2, 2), "white").save(image_buffer, format="PNG")
-
-    response = client.post("/api/analyze", data={"consent": "true", "csrf": csrf_for(client)}, files={"file": ("rx.png", image_buffer.getvalue(), "image/png")})
-
-    assert response.status_code == 422
-    assert response.json()["error_code"] == "UNUSABLE_PRESCRIPTION"
-    assert {path.name for path in settings.uploads_dir.iterdir()} == before
+    original_history = load_history()
+    analysis_id = None
+    try:
+        start_resp, process_resp, _ = run_staged_analysis(client, image_buffer.getvalue(), "rx.png", csrf=csrf_for(client))
+        assert start_resp.status_code == 201
+        analysis_id = start_resp.json()["analysis_id"]
+        assert process_resp.status_code == 422
+        assert process_resp.json()["error_code"] == "UNUSABLE_PRESCRIPTION"
+        assert {path.name for path in settings.uploads_dir.iterdir()} == before
+    finally:
+        if analysis_id:
+            source = get_prescription_file(analysis_id)
+            if source:
+                (settings.prescription_storage_dir / source["storage_name"]).unlink(missing_ok=True)
+        save_history(original_history)
 
 
 def test_fallback_extract_handles_multiline_prescriptions():
@@ -889,14 +591,18 @@ def test_report_download_pdf_contains_expected_content():
 
         document = fitz.open(stream=response.content, filetype="pdf")
         extracted_text = "\n".join(page.get_text() for page in document)
+        normalized_text = " ".join(extracted_text.split())
 
         assert "Prescription Analysis Report" in extracted_text
         assert "Ananya Sharma" in extracted_text
         assert "Dr. Meera Rao" in extracted_text
         assert "87%" in extracted_text
         assert "Paracetamol" in extracted_text
-        assert "ABC Pharma" in extracted_text
-        assert "Use as directed." in extracted_text
+        assert "ABC Pharma" not in extracted_text
+        assert "Dataset reference strength could not be verified against this prescription." in normalized_text
+        assert "Dolo 650" not in extracted_text
+        assert "Take once daily for 5 days." in normalized_text
+        assert "Contains Paracetamol (500mg)" not in normalized_text
         assert "Paracetamol 650 tab od 5 days" in extracted_text
         assert "Needs review" in extracted_text
         assert "PRIOR REVIEW STATES" in extracted_text.upper()

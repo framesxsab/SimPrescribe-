@@ -3,29 +3,24 @@ from __future__ import annotations
 from starlette.testclient import TestClient
 
 from simpliscribe.main import app
-from simpliscribe.metrics import generate_prometheus_metrics, get_metrics_snapshot, record_analysis_event, record_cache_lookup, record_http_request
+from simpliscribe.metrics import generate_prometheus_metrics, get_metrics_snapshot, record_analysis_event, record_http_request
 
 
 def test_metrics_collector():
     record_http_request("GET", 200)
     record_http_request("POST", 400)
     record_analysis_event("success")
-    record_cache_lookup(True)
-    record_cache_lookup(False)
 
     snapshot = get_metrics_snapshot()
     assert "uptime_seconds" in snapshot
     assert snapshot["http_requests"].get("GET_200", 0) >= 1
     assert snapshot["http_requests"].get("POST_400", 0) >= 1
     assert snapshot["analyses"].get("success", 0) >= 1
-    assert snapshot["vector_cache"].get("hit", 0) >= 1
-    assert snapshot["vector_cache"].get("miss", 0) >= 1
 
     prom_text = generate_prometheus_metrics()
     assert "simpliscribe_uptime_seconds" in prom_text
     assert "simpliscribe_http_requests_total" in prom_text
     assert "simpliscribe_analyses_total" in prom_text
-    assert "simpliscribe_vector_cache_lookups_total" in prom_text
 
 
 def test_metrics_api_json_and_prometheus():

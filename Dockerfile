@@ -33,8 +33,7 @@ COPY . .
 # The source CSVs must be materialized by Git LFS before building this image.
 # Build fingerprinted indexes into /app/data so clean images do not reconstruct
 # the medicine lexicon during application startup or request handling.
-RUN python -m simpliscribe.build_lexicon_index \
-    && python -m simpliscribe.build_optional_reference_index
+RUN python -m simpliscribe.build_lexicon_index
 
 RUN addgroup --system app && adduser --system --ingroup app app \
     && chown -R app:app /app

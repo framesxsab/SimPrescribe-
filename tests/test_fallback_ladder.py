@@ -9,6 +9,7 @@ from simpliscribe.inference import structure_medications
 from simpliscribe.main import app
 from simpliscribe.ocr import OCRLine, OCRResult
 from simpliscribe.storage import append_history, get_analysis_record, get_prescription_file, save_history
+from tests.helpers import run_staged_analysis
 from tests.test_app import csrf_for
 
 
@@ -21,39 +22,39 @@ def _png_bytes() -> bytes:
     return image_buffer.getvalue()
 
 
-def test_huggingface_timeout_falls_back_to_heuristic(monkeypatch):
-    object.__setattr__(settings, "inference_provider", "huggingface")
-    object.__setattr__(settings, "hf_token", "test-token")
+def test_endpoint_timeout_falls_back_to_heuristic(monkeypatch):
+    object.__setattr__(settings, "inference_provider", "endpoint")
+    object.__setattr__(settings, "model_api_url", "http://127.0.0.1:8001/extract")
 
     def boom(_raw_text: str):
         raise TimeoutError("model timeout")
 
-    monkeypatch.setattr("simpliscribe.inference.call_huggingface", boom)
+    monkeypatch.setattr("simpliscribe.inference.call_http_endpoint", boom)
     try:
         result = structure_medications("Paracetamol 650 tab od 5 days")
     finally:
         object.__setattr__(settings, "inference_provider", "fallback")
-        object.__setattr__(settings, "hf_token", "")
+        object.__setattr__(settings, "model_api_url", "")
     assert result["pipeline"]["used_provider"] == "fallback"
     assert result["pipeline"]["degraded"] is True
     assert result["medications"]
     assert result["patient_name"] == "N/A"
-    assert any("model was unavailable" in warning for warning in result["pipeline"]["warnings"])
+    assert any("endpoint was unavailable" in warning for warning in result["pipeline"]["warnings"])
 
 
 def test_invalid_model_json_falls_back_to_heuristic(monkeypatch):
-    object.__setattr__(settings, "inference_provider", "huggingface")
-    object.__setattr__(settings, "hf_token", "test-token")
+    object.__setattr__(settings, "inference_provider", "endpoint")
+    object.__setattr__(settings, "model_api_url", "http://127.0.0.1:8001/extract")
 
     def bad_payload(_raw_text: str):
         return {"patient_name": "A", "medications": "not-a-list"}
 
-    monkeypatch.setattr("simpliscribe.inference.call_huggingface", bad_payload)
+    monkeypatch.setattr("simpliscribe.inference.call_http_endpoint", bad_payload)
     try:
         result = structure_medications("Paracetamol 650 tab od 5 days")
     finally:
         object.__setattr__(settings, "inference_provider", "fallback")
-        object.__setattr__(settings, "hf_token", "")
+        object.__setattr__(settings, "model_api_url", "")
     assert result["pipeline"]["used_provider"] == "fallback"
     assert isinstance(result["medications"], list)
     assert result["medications"]
@@ -85,7 +86,7 @@ def test_unsupported_provider_falls_back_to_heuristic():
     assert result["medications"]
 
 
-def test_ocr_engine_failure_without_text_stays_unusable(monkeypatch):
+def test_ocr_engine_failure_returns_503_ocr_failed(monkeypatch):
     async def run_inline(func, *args, **kwargs):
         return func(*args, **kwargs)
 
@@ -94,36 +95,53 @@ def test_ocr_engine_failure_without_text_stays_unusable(monkeypatch):
 
     monkeypatch.setattr("simpliscribe.web.asyncio.to_thread", run_inline)
     monkeypatch.setattr("simpliscribe.web.extract_ocr_result", boom)
-    response = client.post(
-        "/api/analyze",
-        data={"consent": "true", "csrf": csrf_for(client)},
-        files={"file": ("rx.png", _png_bytes(), "image/png")},
-    )
-    assert response.status_code == 422
-    assert response.json()["error_code"] == "UNUSABLE_PRESCRIPTION"
+    start_resp, process_resp, _ = run_staged_analysis(client, _png_bytes(), "rx.png", csrf=csrf_for(client))
+    assert start_resp.status_code == 201
+    analysis_id = start_resp.json()["analysis_id"]
+    source = get_prescription_file(analysis_id)
+    try:
+        assert process_resp.status_code == 503
+        assert process_resp.json()["error_code"] == "OCR_FAILED"
+        saved_record = get_analysis_record(analysis_id)
+        assert saved_record["prescription_state"] == "processing_failed"
+        assert saved_record["error_code"] == "OCR_FAILED"
+    finally:
+        if source:
+            (settings.prescription_storage_dir / source["storage_name"]).unlink(missing_ok=True)
+        save_history([])
 
 
-def test_storage_failure_returns_complete_unsaved_payload(monkeypatch):
+def test_blank_ocr_result_returns_422_unusable_prescription(monkeypatch):
     async def run_inline(func, *args, **kwargs):
         return func(*args, **kwargs)
 
     monkeypatch.setattr("simpliscribe.web.asyncio.to_thread", run_inline)
     monkeypatch.setattr(
         "simpliscribe.web.extract_ocr_result",
-        lambda _: OCRResult("Paracetamol 650 tab od 5 days", 0.9, (OCRLine("Paracetamol 650 tab od 5 days", 0.9),), ()),
+        lambda _path: OCRResult("", None, (), ("No readable text was detected.",)),
     )
+    start_resp, process_resp, _ = run_staged_analysis(client, _png_bytes(), "rx.png", csrf=csrf_for(client))
+    assert start_resp.status_code == 201
+    analysis_id = start_resp.json()["analysis_id"]
+    source = get_prescription_file(analysis_id)
+    try:
+        assert process_resp.status_code == 422
+        assert process_resp.json()["error_code"] == "UNUSABLE_PRESCRIPTION"
+        saved_record = get_analysis_record(analysis_id)
+        assert saved_record["prescription_state"] == "processing_failed"
+        assert saved_record["error_code"] == "UNUSABLE_PRESCRIPTION"
+    finally:
+        if source:
+            (settings.prescription_storage_dir / source["storage_name"]).unlink(missing_ok=True)
+        save_history([])
+
+
+def test_storage_failure_returns_503_storage_failed(monkeypatch):
     monkeypatch.setattr("simpliscribe.web.try_append_history", lambda *args, **kwargs: False)
-    response = client.post(
-        "/api/analyze",
-        data={"consent": "true", "csrf": csrf_for(client)},
-        files={"file": ("rx.png", _png_bytes(), "image/png")},
-    )
-    assert response.status_code == 503
-    payload = response.json()
-    assert payload["review_status"] == "needs_review"
-    assert payload["pipeline"]["error_code"] == "STORAGE_FAILED"
-    assert payload["medications"] or payload["pipeline"]["human_review_required"] is True
-    assert "analysis_id" in payload
+    start_resp, _, _ = run_staged_analysis(client, _png_bytes(), "rx.png", csrf=csrf_for(client))
+    assert start_resp.status_code == 503
+    payload = start_resp.json()
+    assert payload["error_code"] == "STORAGE_FAILED"
 
 
 def test_structuring_failure_keeps_ocr_and_retries_without_reupload(monkeypatch):
@@ -136,11 +154,10 @@ def test_structuring_failure_keeps_ocr_and_retries_without_reupload(monkeypatch)
         (OCRLine("Paracetamol 650 tab od 5 days", 0.9),), (),
     ))
     monkeypatch.setattr("simpliscribe.web.structure_medications", lambda _: (_ for _ in ()).throw(RuntimeError("parser down")))
-    response = client.post("/api/analyze", data={"consent": "true", "csrf": csrf_for(client)},
-                           files={"file": ("rx.png", _png_bytes(), "image/png")})
-    assert response.status_code == 503
-    analysis_id = response.json()["analysis_id"]
-    saved = get_analysis_record(analysis_id)
+    start_resp, process_resp, saved = run_staged_analysis(client, _png_bytes(), "rx.png", csrf=csrf_for(client))
+    assert start_resp.status_code == 201
+    assert process_resp.status_code == 503
+    analysis_id = start_resp.json()["analysis_id"]
     source = get_prescription_file(analysis_id)
     try:
         assert saved["prescription_state"] == "processing_failed"
@@ -207,7 +224,6 @@ def test_upload_handoff_shows_saved_stage_and_processes_once(monkeypatch):
 
 
 def test_fallback_core_does_not_run_composition_enrichment(monkeypatch):
-    monkeypatch.setattr("simpliscribe.inference._attach_alternatives", lambda _: (_ for _ in ()).throw(AssertionError("core fallback should not enrich alternatives")))
     monkeypatch.setattr("simpliscribe.inference.load_optional_reference_fields", lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("core fallback should not load optional reference fields")))
     result = structure_medications("Paracetamol 650 tab od 5 days")
     assert result["medications"]

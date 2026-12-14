@@ -1,59 +1,64 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 
-from simpliscribe.main import app as _app  # noqa: F401
-from simpliscribe.marketplace import create_order
-from simpliscribe.security import hash_password
-from simpliscribe.storage import append_history, create_user, save_prescription_file
+from PIL import Image, ImageDraw, ImageFont
+
+from simpliscribe.config import settings
+from simpliscribe.storage import append_history, save_prescription_file
+
+
+def _render_a11y_scan_png() -> bytes:
+    img = Image.new("RGB", (900, 520), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    font = ImageFont.load_default(size=24)
+    draw.text((60, 40), "SYNTHETIC A11Y CLINIC | RX", fill=(15, 23, 42), font=font)
+    draw.text((60, 120), "1. Tab Paracetamol 500 mg OD x 3 days", fill=(15, 23, 42), font=font)
+    draw.text((60, 210), "2. Tab Lasix 40 mg OD x 7 days", fill=(15, 23, 42), font=font)
+    buf = BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
 
 
 def seed_accessibility_fixture() -> dict[str, str]:
     now = datetime.now(timezone.utc)
     now_iso = now.isoformat()
-    patient_id = str(uuid.uuid4())
-    pharmacy_user_id = str(uuid.uuid4())
-    pharmacy_id = str(uuid.uuid4())
-    email = os.environ["A11Y_EMAIL"]
-    password = os.environ["A11Y_PASSWORD"]
+    owner = os.environ["A11Y_EMAIL"].strip().lower()
+    settings.prescription_storage_dir.mkdir(parents=True, exist_ok=True)
+    scan_bytes = _render_a11y_scan_png()
+    scan_sha256 = hashlib.sha256(scan_bytes).hexdigest()
 
-    create_user({
-        "id": patient_id,
-        "email": email,
-        "password_hash": hash_password(password),
-        "role": "patient",
-        "full_name": "Synthetic Accessibility Patient",
-        "phone": "9999999999",
-        "pin_code": "400001",
-        "active": True,
-        "created_at": now,
-    })
-    create_user({
-        "id": pharmacy_user_id,
-        "email": "a11y-pharmacy-" + uuid.uuid4().hex[:12] + "@example.test",
-        "password_hash": hash_password(uuid.uuid4().hex + "Test!"),
-        "role": "pharmacy",
-        "full_name": "Synthetic Accessibility Pharmacist",
-        "phone": "9999999998",
-        "pin_code": "400001",
-        "active": True,
-        "created_at": now,
-    }, {
-        "id": pharmacy_id,
-        "user_id": pharmacy_user_id,
-        "business_name": "Synthetic Accessibility Pharmacy",
-        "license_number": "A11Y-" + uuid.uuid4().hex[:16],
-        "address": "Synthetic test address",
-        "pin_code": "400001",
-        "serviceable_pins_json": '["400001"]',
-        "supports_pickup": True,
-        "supports_delivery": True,
-        "approval_status": "approved",
-        "approved_at": now,
-    })
+    ocr_lines = [
+        {
+            "line_index": 0,
+            "text": "SYNTHETIC A11Y CLINIC | RX",
+            "confidence": 0.98,
+            "bbox": [0.0667, 0.0769, 0.5556, 0.1442],
+            "polygon": [[0.0667, 0.0769], [0.5556, 0.0769], [0.5556, 0.1442], [0.0667, 0.1442]],
+            "page_index": 0,
+        },
+        {
+            "line_index": 1,
+            "text": "1. Tab Paracetamol 500 mg OD x 3 days",
+            "confidence": 0.96,
+            "bbox": [0.0667, 0.2308, 0.7111, 0.3077],
+            "polygon": [[0.0667, 0.2308], [0.7111, 0.2308], [0.7111, 0.3077], [0.0667, 0.3077]],
+            "page_index": 0,
+        },
+        {
+            "line_index": 2,
+            "text": "2. Tab Lasix 40 mg OD x 7 days",
+            "confidence": 0.94,
+            "bbox": [0.0667, 0.4038, 0.5889, 0.4808],
+            "polygon": [[0.0667, 0.4038], [0.5889, 0.4038], [0.5889, 0.4808], [0.0667, 0.4808]],
+            "page_index": 0,
+        },
+    ]
 
     medication = {
         "name": "Paracetamol 500",
@@ -61,6 +66,38 @@ def seed_accessibility_fixture() -> dict[str, str]:
         "dosage": "500 mg",
         "frequency": "Once daily",
         "duration": "3 days",
+        "match_method": "exact",
+        "requires_review": False,
+        "lasa_risk": False,
+        "dosing_flags": [],
+        "source_line_indices": [1],
+        "source_bboxes": [ocr_lines[1]["bbox"]],
+        "ocr_line_confidence": 0.96,
+        "consensus_status": "agreed",
+        "consensus_diff": {},
+        "consensus_sources": ["ocr", "vlm"],
+    }
+    lasa_medication = {
+        "name": "Lasix",
+        "type": "Tablet",
+        "dosage": "40 mg",
+        "frequency": "Once daily",
+        "duration": "7 days",
+        "match_method": "exact",
+        "requires_review": True,
+        "lasa_risk": True,
+        "lasa_neighbors": [{"name": "Losar 50 Tablet", "composition": "Losartan (50mg)", "similarity": 0.85}],
+        "review_reasons": [
+            "Look-alike/sound-alike (LASA) risk: verify against Losar 50 Tablet.",
+            "OCR and Vision models disagreed on dosage — verify against the original prescription.",
+        ],
+        "dosing_flags": [],
+        "source_line_indices": [2],
+        "source_bboxes": [ocr_lines[2]["bbox"]],
+        "ocr_line_confidence": 0.94,
+        "consensus_status": "conflict",
+        "consensus_diff": {"dosage": {"ocr": "40 mg", "vlm": "20 mg"}},
+        "consensus_sources": ["ocr", "vlm"],
     }
     analysis_ids: dict[str, str] = {}
     records = {
@@ -68,55 +105,71 @@ def seed_accessibility_fixture() -> dict[str, str]:
             "prescription_state": "processing",
             "processing_stage": "ocr",
             "processing_started_at": now_iso,
-            "patient_review_status": "needs_review",
             "medications": [],
         },
         "review": {
             "prescription_state": "review_required",
             "processing_stage": "review_ready",
-            "patient_review_status": "needs_review",
-            "medications": [medication],
-            "original_medications": [medication],
+            "raw_text": "\n".join(line["text"] for line in ocr_lines),
+            "ocr_lines": ocr_lines,
+            "image_width": 900,
+            "image_height": 520,
+            "medications": [medication, lasa_medication],
+            "original_medications": [medication, lasa_medication],
+            "pipeline": {
+                "requested_provider": "fallback",
+                "used_provider": "fallback",
+                "human_review_required": True,
+                "consensus": {
+                    "mode": "dual_consensus",
+                    "vision_used": True,
+                    "agreed_count": 1,
+                    "conflict_count": 1,
+                    "ocr_only_count": 0,
+                    "vlm_only_count": 0,
+                    "vision_latency_ms": 120.0,
+                },
+            },
         },
         "details": {
             "prescription_state": "confirmed",
-            "patient_review_status": "confirmed",
-            "medications": [medication],
-        },
-        "order": {
-            "prescription_state": "confirmed",
-            "patient_review_status": "confirmed",
+            "review_status": "confirmed",
+            "raw_text": "\n".join(line["text"] for line in ocr_lines[:2]),
+            "ocr_lines": ocr_lines[:2],
+            "image_width": 900,
+            "image_height": 520,
             "medications": [medication],
         },
     }
     for state, payload in records.items():
         analysis_id = str(uuid.uuid4())
         analysis_ids[state] = analysis_id
+        filename = "Synthetic accessibility " + state + " record.png"
         append_history({
             "id": analysis_id,
             "created_at": now_iso,
-            "filename": "Synthetic accessibility " + state + " record.png",
+            "filename": filename,
             **payload,
-        }, owner_id=patient_id)
+        }, owner_id=owner)
+        if state in {"review", "details"}:
+            storage_name = f"{uuid.uuid4().hex}.png"
+            (settings.prescription_storage_dir / storage_name).write_bytes(scan_bytes)
+            save_prescription_file({
+                "id": str(uuid.uuid4()),
+                "analysis_id": analysis_id,
+                "owner_id": owner,
+                "storage_name": storage_name,
+                "original_name": filename,
+                "content_type": "image/png",
+                "sha256": scan_sha256,
+                "created_at": now,
+                "expires_at": now + timedelta(days=7),
+            })
 
-    order_analysis_id = analysis_ids["order"]
-    save_prescription_file({
-        "id": str(uuid.uuid4()),
-        "analysis_id": order_analysis_id,
-        "owner_id": patient_id,
-        "storage_name": "a11y-" + uuid.uuid4().hex + ".png",
-        "original_name": "synthetic-accessibility-prescription.png",
-        "content_type": "image/png",
-        "sha256": "0" * 64,
-        "created_at": now,
-        "expires_at": now + timedelta(days=30),
-    })
-    order_id = create_order(patient_id, order_analysis_id, pharmacy_id, "pickup", "", [0])
     return {
         "A11Y_PROCESSING_ID": analysis_ids["processing"],
         "A11Y_REVIEW_ID": analysis_ids["review"],
         "A11Y_DETAILS_ID": analysis_ids["details"],
-        "A11Y_ORDER_ID": order_id,
     }
 
 

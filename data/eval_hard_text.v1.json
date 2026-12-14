@@ -1,0 +1,452 @@
+{
+  "schema_version": "1.0",
+  "dataset": "simpliscribe-hard-text-v1",
+  "provenance": "Repository-authored deterministic synthetic adversarial Indian prescriptions (100% non-PHI) for Milestone 1 stress-testing.",
+  "created_at": "2026-12-14",
+  "cases": [
+    {
+      "id": "ocr-01-dolo-zero",
+      "label": "OCR 0/O and 1/l glyph swaps on Dolo",
+      "tags": ["ocr_glyph_noise"],
+      "raw_text": "Tab D0l0 65O mg l-0-1 for 5 days",
+      "expected_medications": [
+        {"name": "Dolo", "type": "Tablet", "dosage": "650 mg", "frequency": "twice daily", "duration": "5 days"}
+      ]
+    },
+    {
+      "id": "ocr-02-augmentin-rn",
+      "label": "OCR rn/m confusion on Augmentin",
+      "tags": ["ocr_glyph_noise"],
+      "raw_text": "Tab Augrnentin 625 mg BD x 5 days",
+      "expected_medications": [
+        {"name": "Augmentin", "type": "Tablet", "dosage": "625 mg", "frequency": "twice daily", "duration": "5 days"}
+      ]
+    },
+    {
+      "id": "ocr-03-merged-spaces",
+      "label": "OCR dropped spaces in tablet line",
+      "tags": ["ocr_glyph_noise"],
+      "raw_text": "TabMetformin500mg BD 30 days",
+      "expected_medications": [
+        {"name": "Metformin", "type": "Tablet", "dosage": "500 mg", "frequency": "twice daily", "duration": "30 days"}
+      ]
+    },
+    {
+      "id": "ocr-04-pan-omez-zero",
+      "label": "OCR O/0 digit substitution across two lines",
+      "tags": ["ocr_glyph_noise"],
+      "raw_text": "Tab PAN 4O mg OD AC 14 days\nCap Omez 2O mg OD AC 7 days",
+      "expected_medications": [
+        {"name": "Pan", "type": "Tablet", "dosage": "40 mg", "frequency": "once daily before food", "duration": "14 days"},
+        {"name": "Omez", "type": "Capsule", "dosage": "20 mg", "frequency": "once daily before food", "duration": "7 days"}
+      ]
+    },
+    {
+      "id": "ocr-05-split-lines",
+      "label": "OCR wrapped lines with 1/l and O/0 noise",
+      "tags": ["ocr_glyph_noise"],
+      "raw_text": "Tab Azithra1 5OO mg\nOD for 3 days\nTab Allegra 12O mg\nHS 5 days",
+      "expected_medications": [
+        {"name": "Azithral", "type": "Tablet", "dosage": "500 mg", "frequency": "once daily", "duration": "3 days"},
+        {"name": "Allegra", "type": "Tablet", "dosage": "120 mg", "frequency": "at bedtime", "duration": "5 days"}
+      ]
+    },
+    {
+      "id": "ocr-06-thyronorm-glyphs",
+      "label": "OCR 0/o glyph corruption on Thyronorm mcg",
+      "tags": ["ocr_glyph_noise"],
+      "raw_text": "Tab Thyr0n0rm 50 mcg OD 30 days",
+      "expected_medications": [
+        {"name": "Thyronorm", "type": "Tablet", "dosage": "50 mcg", "frequency": "once daily", "duration": "30 days"}
+      ]
+    },
+    {
+      "id": "ocr-07-telma-glycomet",
+      "label": "OCR 1/l and 0/o corruption on chronic therapy",
+      "tags": ["ocr_glyph_noise"],
+      "raw_text": "Tab Te1ma 40 mg 1-0-0 30 days\nTab G1yc0met 500 mg 1-0-1 30 days",
+      "expected_medications": [
+        {"name": "Telma", "type": "Tablet", "dosage": "40 mg", "frequency": "once daily in the morning", "duration": "30 days"},
+        {"name": "Glycomet", "type": "Tablet", "dosage": "500 mg", "frequency": "twice daily", "duration": "30 days"}
+      ]
+    },
+    {
+      "id": "lasa-01-lasix-losar",
+      "label": "LASA pair Lasix and Losar",
+      "tags": ["lasa_ambiguity"],
+      "raw_text": "Tab Lasix 40 mg OD 7 days\nTab Losar 50 mg OD 30 days",
+      "expected_medications": [
+        {"name": "Lasix", "type": "Tablet", "dosage": "40 mg", "frequency": "once daily", "duration": "7 days", "lasa_risk": true},
+        {"name": "Losar", "type": "Tablet", "dosage": "50 mg", "frequency": "once daily", "duration": "30 days", "lasa_risk": true}
+      ]
+    },
+    {
+      "id": "lasa-02-atarax",
+      "label": "LASA hydroxyzine brand Atarax",
+      "tags": ["lasa_ambiguity"],
+      "raw_text": "Tab Atarax 25 mg HS 5 days",
+      "expected_medications": [
+        {"name": "Atarax", "type": "Tablet", "dosage": "25 mg", "frequency": "at bedtime", "duration": "5 days", "lasa_risk": true}
+      ]
+    },
+    {
+      "id": "lasa-03-ativan",
+      "label": "LASA lorazepam brand Ativan",
+      "tags": ["lasa_ambiguity"],
+      "raw_text": "Tab Ativan 2 mg HS 5 days",
+      "expected_medications": [
+        {"name": "Ativan", "type": "Tablet", "dosage": "2 mg", "frequency": "at bedtime", "duration": "5 days", "lasa_risk": true}
+      ]
+    },
+    {
+      "id": "lasa-04-celebrex-celexa",
+      "label": "LASA pair Celebrex and Celexa",
+      "tags": ["lasa_ambiguity"],
+      "raw_text": "Cap Celebrex 200 mg BD 5 days\nTab Celexa 10 mg OD 14 days",
+      "expected_medications": [
+        {"name": "Celebrex", "type": "Capsule", "dosage": "200 mg", "frequency": "twice daily", "duration": "5 days", "lasa_risk": true},
+        {"name": "Celexa", "type": "Tablet", "dosage": "10 mg", "frequency": "once daily", "duration": "14 days", "lasa_risk": true}
+      ]
+    },
+    {
+      "id": "lasa-05-metolar-metrogyl",
+      "label": "LASA pair Metolar XR and Metrogyl",
+      "tags": ["lasa_ambiguity"],
+      "raw_text": "Cap Metolar XR 25 mg OD 30 days\nTab Metrogyl 400 mg TID 5 days",
+      "expected_medications": [
+        {"name": "Metolar XR", "type": "Capsule", "dosage": "25 mg", "frequency": "once daily", "duration": "30 days", "lasa_risk": true},
+        {"name": "Metrogyl", "type": "Tablet", "dosage": "400 mg", "frequency": "three times daily", "duration": "5 days", "lasa_risk": true}
+      ]
+    },
+    {
+      "id": "lasa-06-lamictal",
+      "label": "LASA anticonvulsant Lamictal",
+      "tags": ["lasa_ambiguity"],
+      "raw_text": "Tab Lamictal 25 mg BD 14 days",
+      "expected_medications": [
+        {"name": "Lamictal", "type": "Tablet", "dosage": "25 mg", "frequency": "twice daily", "duration": "14 days", "lasa_risk": true}
+      ]
+    },
+    {
+      "id": "lasa-07-taximo-amaryl",
+      "label": "LASA Taxim-O and Amaryl",
+      "tags": ["lasa_ambiguity"],
+      "raw_text": "Tab Taxim-O 200 mg BD 5 days\nTab Amaryl 1 mg OD AC 30 days",
+      "expected_medications": [
+        {"name": "Taxim-O", "type": "Tablet", "dosage": "200 mg", "frequency": "twice daily", "duration": "5 days", "lasa_risk": true},
+        {"name": "Amaryl", "type": "Tablet", "dosage": "1 mg", "frequency": "once daily before food", "duration": "30 days", "lasa_risk": true}
+      ]
+    },
+    {
+      "id": "sig-01-101-ac-5d",
+      "label": "Sig 1-0-1 AC x 5d",
+      "tags": ["sig_codes"],
+      "raw_text": "Tab Pan 40 mg 1-0-1 AC x 5d",
+      "expected_medications": [
+        {
+          "name": "Pan",
+          "type": "Tablet",
+          "dosage": "40 mg",
+          "frequency": "twice daily before food",
+          "duration": "5 days",
+          "expected_sig": {
+            "morning": 1,
+            "afternoon": 0,
+            "evening": 0,
+            "night": 1,
+            "meal_relation": "before_food",
+            "duration_days": 5,
+            "total_units": 10
+          }
+        }
+      ]
+    },
+    {
+      "id": "sig-02-001-hs-14d",
+      "label": "Sig 0-0-1 HS x 14d",
+      "tags": ["sig_codes"],
+      "raw_text": "Tab Rosuvas 10 mg 0-0-1 HS x 14d",
+      "expected_medications": [
+        {
+          "name": "Rosuvas",
+          "type": "Tablet",
+          "dosage": "10 mg",
+          "frequency": "at bedtime",
+          "duration": "14 days",
+          "expected_sig": {
+            "morning": 0,
+            "afternoon": 0,
+            "evening": 0,
+            "night": 1,
+            "meal_relation": "any",
+            "duration_days": 14,
+            "total_units": 14
+          }
+        }
+      ]
+    },
+    {
+      "id": "sig-03-bd-pc-7d",
+      "label": "Sig BD PC x 7d",
+      "tags": ["sig_codes"],
+      "raw_text": "Tab Zerodol-P BD PC x 7d",
+      "expected_medications": [
+        {
+          "name": "Zerodol-P",
+          "type": "Tablet",
+          "dosage": "N/A",
+          "frequency": "twice daily after food",
+          "duration": "7 days",
+          "expected_sig": {
+            "morning": 1,
+            "afternoon": 0,
+            "evening": 0,
+            "night": 1,
+            "meal_relation": "after_food",
+            "duration_days": 7,
+            "total_units": 14
+          }
+        }
+      ]
+    },
+    {
+      "id": "sig-04-half-tab-sos",
+      "label": "Sig 1/2 tab SOS x 3d",
+      "tags": ["sig_codes"],
+      "raw_text": "Tab Dolo 650 mg 1/2 tab SOS x 3d",
+      "expected_medications": [
+        {
+          "name": "Dolo",
+          "type": "Tablet",
+          "dosage": "650 mg",
+          "frequency": "as needed",
+          "duration": "3 days",
+          "expected_sig": {
+            "morning": 0,
+            "afternoon": 0,
+            "evening": 0,
+            "night": 0,
+            "meal_relation": "any",
+            "duration_days": 3,
+            "total_units": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "sig-05-tid-pc-3d",
+      "label": "Sig TID PC x 3d",
+      "tags": ["sig_codes"],
+      "raw_text": "Tab Metrogyl 400 mg TID PC x 3d",
+      "expected_medications": [
+        {
+          "name": "Metrogyl",
+          "type": "Tablet",
+          "dosage": "400 mg",
+          "frequency": "three times daily after food",
+          "duration": "3 days",
+          "expected_sig": {
+            "morning": 1,
+            "afternoon": 1,
+            "evening": 0,
+            "night": 1,
+            "meal_relation": "after_food",
+            "duration_days": 3,
+            "total_units": 9
+          }
+        }
+      ]
+    },
+    {
+      "id": "sig-06-stat",
+      "label": "Sig stat single dose",
+      "tags": ["sig_codes"],
+      "raw_text": "Tab Ecosprin 75 mg stat",
+      "expected_medications": [
+        {
+          "name": "Ecosprin",
+          "type": "Tablet",
+          "dosage": "75 mg",
+          "frequency": "immediately",
+          "duration": "N/A",
+          "expected_sig": {
+            "morning": 1,
+            "afternoon": 0,
+            "evening": 0,
+            "night": 0,
+            "meal_relation": "any",
+            "duration_days": 1,
+            "total_units": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "sig-07-qid-5d",
+      "label": "Sig QID x 5d",
+      "tags": ["sig_codes"],
+      "raw_text": "Tab Paracetamol 500 mg QID x 5d",
+      "expected_medications": [
+        {
+          "name": "Paracetamol",
+          "type": "Tablet",
+          "dosage": "500 mg",
+          "frequency": "four times daily",
+          "duration": "5 days",
+          "expected_sig": {
+            "morning": 1,
+            "afternoon": 1,
+            "evening": 1,
+            "night": 1,
+            "meal_relation": "any",
+            "duration_days": 5,
+            "total_units": 20
+          }
+        }
+      ]
+    },
+    {
+      "id": "dup-01-dolo-crocin",
+      "label": "Duplicate Paracetamol across Dolo and Crocin",
+      "tags": ["duplicate_salt"],
+      "raw_text": "Tab Dolo 650 mg BD 5 days\nTab Crocin 500 mg SOS 3 days",
+      "expected_duplicate_salts": ["paracetamol"],
+      "expected_medications": [
+        {"name": "Dolo", "type": "Tablet", "dosage": "650 mg", "frequency": "twice daily", "duration": "5 days"},
+        {"name": "Crocin", "type": "Tablet", "dosage": "500 mg", "frequency": "as needed", "duration": "3 days"}
+      ]
+    },
+    {
+      "id": "dup-02-zerodol-hifenac",
+      "label": "Duplicate Aceclofenac and Paracetamol in FDC brands",
+      "tags": ["duplicate_salt"],
+      "raw_text": "Tab Zerodol-P BD 5 days\nTab Hifenac-P BD 5 days",
+      "expected_duplicate_salts": ["aceclofenac", "paracetamol"],
+      "expected_medications": [
+        {"name": "Zerodol-P", "type": "Tablet", "dosage": "N/A", "frequency": "twice daily", "duration": "5 days"},
+        {"name": "Hifenac-P", "type": "Tablet", "dosage": "N/A", "frequency": "twice daily", "duration": "5 days"}
+      ]
+    },
+    {
+      "id": "dup-03-calpol-combiflam-sumo",
+      "label": "Triple Paracetamol overlap across Calpol, Combiflam, and Sumo",
+      "tags": ["duplicate_salt"],
+      "raw_text": "Tab Calpol 500 mg TID 3 days\nTab Combiflam BD 3 days\nTab Sumo SOS 3 days",
+      "expected_duplicate_salts": ["paracetamol"],
+      "expected_medications": [
+        {"name": "Calpol", "type": "Tablet", "dosage": "500 mg", "frequency": "three times daily", "duration": "3 days"},
+        {"name": "Combiflam", "type": "Tablet", "dosage": "N/A", "frequency": "twice daily", "duration": "3 days"},
+        {"name": "Sumo", "type": "Tablet", "dosage": "N/A", "frequency": "as needed", "duration": "3 days"}
+      ]
+    },
+    {
+      "id": "dup-04-augmentin-moxikind",
+      "label": "Duplicate Amoxycillin and Clavulanic Acid brands",
+      "tags": ["duplicate_salt"],
+      "raw_text": "Tab Augmentin 625 mg BD 5 days\nTab Moxikind-CV 625 mg BD 5 days",
+      "expected_duplicate_salts": ["amoxycillin", "clavulanic acid"],
+      "expected_medications": [
+        {"name": "Augmentin", "type": "Tablet", "dosage": "625 mg", "frequency": "twice daily", "duration": "5 days"},
+        {"name": "Moxikind-CV", "type": "Tablet", "dosage": "625 mg", "frequency": "twice daily", "duration": "5 days"}
+      ]
+    },
+    {
+      "id": "dup-05-meftal-drotin",
+      "label": "Duplicate Mefenamic Acid across antispasmodic combinations",
+      "tags": ["duplicate_salt"],
+      "raw_text": "Tab Meftal-Spas TID 3 days\nTab Drotin-M BD 3 days",
+      "expected_duplicate_salts": ["mefenamic acid"],
+      "expected_medications": [
+        {"name": "Meftal-Spas", "type": "Tablet", "dosage": "N/A", "frequency": "three times daily", "duration": "3 days"},
+        {"name": "Drotin-M", "type": "Tablet", "dosage": "N/A", "frequency": "twice daily", "duration": "3 days"}
+      ]
+    },
+    {
+      "id": "dup-06-glycomet-janumet",
+      "label": "Duplicate Metformin across single and DPP4 combination",
+      "tags": ["duplicate_salt"],
+      "raw_text": "Tab Glycomet 500 mg BD 30 days\nTab Janumet 50/500 mg OD 30 days",
+      "expected_duplicate_salts": ["metformin"],
+      "expected_medications": [
+        {"name": "Glycomet", "type": "Tablet", "dosage": "500 mg", "frequency": "twice daily", "duration": "30 days"},
+        {"name": "Janumet 50/500", "type": "Tablet", "dosage": "50 mg", "frequency": "once daily", "duration": "30 days"}
+      ]
+    },
+    {
+      "id": "dup-07-amlokind-stamlo-ecosprin-clopivas",
+      "label": "Dual duplicate Amlodipine and Aspirin in cardiac regimen",
+      "tags": ["duplicate_salt"],
+      "raw_text": "Tab Amlokind 5 mg OD 30 days\nTab Stamlo 5 mg OD 30 days\nTab Ecosprin 75 mg OD 30 days\nTab Clopivas AP 75 mg OD 30 days",
+      "expected_duplicate_salts": ["amlodipine", "aspirin"],
+      "expected_medications": [
+        {"name": "Amlokind", "type": "Tablet", "dosage": "5 mg", "frequency": "once daily", "duration": "30 days"},
+        {"name": "Stamlo", "type": "Tablet", "dosage": "5 mg", "frequency": "once daily", "duration": "30 days"},
+        {"name": "Ecosprin", "type": "Tablet", "dosage": "75 mg", "frequency": "once daily", "duration": "30 days"},
+        {"name": "Clopivas AP", "type": "Tablet", "dosage": "75 mg", "frequency": "once daily", "duration": "30 days"}
+      ]
+    },
+    {
+      "id": "noisy-01-clinic-letterhead",
+      "label": "Clinic letterhead with degrees, registration, and phone noise",
+      "tags": ["noisy_layout"],
+      "raw_text": "SUNRISE POLYCLINIC & DIAGNOSTICS\nDr. K. Verma, MBBS, MD (General Medicine)\nReg No: MCI-000192 | Ph: 022-4000-1122\nPatient: Synthetic Case A | Age/Sex: 42/M | Date: 14-12-2026\nRx\nTab Pan 40 mg OD AC 14 days\nTab Shelcal 500 mg OD PC 30 days\nFollow up after 14 days\nNot valid for medico-legal purposes",
+      "expected_medications": [
+        {"name": "Pan", "type": "Tablet", "dosage": "40 mg", "frequency": "once daily before food", "duration": "14 days"},
+        {"name": "Shelcal", "type": "Tablet", "dosage": "500 mg", "frequency": "once daily after food", "duration": "30 days"}
+      ]
+    },
+    {
+      "id": "noisy-02-vitals-and-labs",
+      "label": "Vitals and lab panel mixed around medications",
+      "tags": ["noisy_layout"],
+      "raw_text": "OPD Card #9081\nBP: 142/88 mmHg | PR: 84/min | SpO2: 98%\nHbA1c: 7.4% | FBS: 138 mg/dL\nRx:\nTab Telma 40 mg OD 30 days\nTab Glycomet 500 mg BD PC 30 days\nInvestigations: CBC, LFT, KFT, Lipid Profile\nReview with reports after 1 month",
+      "expected_medications": [
+        {"name": "Telma", "type": "Tablet", "dosage": "40 mg", "frequency": "once daily", "duration": "30 days"},
+        {"name": "Glycomet", "type": "Tablet", "dosage": "500 mg", "frequency": "twice daily after food", "duration": "30 days"}
+      ]
+    },
+    {
+      "id": "noisy-03-non-drug-advice",
+      "label": "Non-drug supportive care lines alongside antibiotic",
+      "tags": ["noisy_layout"],
+      "raw_text": "Dr. R. Iyer, MS ENT\nDiagnosis: Acute pharyngitis\nRx\nTab Azithral 500 mg OD PC 3 days\nAdvice:\n1. Steam inhalation BD for 5 days\n2. Warm saline gargles TID\n3. Plenty of oral fluids and voice rest",
+      "expected_medications": [
+        {"name": "Azithral", "type": "Tablet", "dosage": "500 mg", "frequency": "once daily after food", "duration": "3 days"}
+      ]
+    },
+    {
+      "id": "noisy-04-billing-footer",
+      "label": "Clinic header and billing/GST footer noise",
+      "tags": ["noisy_layout"],
+      "raw_text": "METRO HEALTH CARE\nGSTIN: 27AAACM0000A1Z5 | Bill No: 4410\nConsultation Fee: Rs 500 Paid\nRx\nTab Augmentin 625 mg BD PC 5 days\nTab Dolo 650 mg SOS 3 days\nSignature: Digitally signed",
+      "expected_medications": [
+        {"name": "Augmentin", "type": "Tablet", "dosage": "625 mg", "frequency": "twice daily after food", "duration": "5 days"},
+        {"name": "Dolo", "type": "Tablet", "dosage": "650 mg", "frequency": "as needed", "duration": "3 days"}
+      ]
+    },
+    {
+      "id": "noisy-05-allergy-referral",
+      "label": "Referral header and allergy disclaimer",
+      "tags": ["noisy_layout"],
+      "raw_text": "Referred from: Community Health Center\nAllergies: No known drug allergies\nWeight: 64 kg | Temp: 98.6 F\nTab Allegra 120 mg OD 5 days\nEmergency helpline: 1800-000-9999",
+      "expected_medications": [
+        {"name": "Allegra", "type": "Tablet", "dosage": "120 mg", "frequency": "once daily", "duration": "5 days"}
+      ]
+    },
+    {
+      "id": "noisy-06-admin-only",
+      "label": "Administrative appointment and vitals slip with zero drugs",
+      "tags": ["noisy_layout"],
+      "raw_text": "Apex Care Clinic, Reg No 44812\nAppointment Slip\nToken: 19 | Counter: 2\nBP: 120/80 mmHg | Wt: 68 kg\nReview after 2 weeks with CBC report\nPhone: +91-98200-00001",
+      "expected_medications": []
+    },
+    {
+      "id": "noisy-07-unreadable-stamp",
+      "label": "Unreadable smudged stamp and symbol noise",
+      "tags": ["noisy_layout"],
+      "raw_text": "=== ??? ### ***\nRx [illegible smudge]\n--- /// :::",
+      "expected_rejection": true,
+      "expected_medications": []
+    }
+  ]
+}

@@ -33,32 +33,6 @@
     return parts.length ? parts.join(" • ") : "Not available";
   }
 
-  function alternativeLabel(med, webLookupEnabled) {
-        const lookup = med && med.alternatives_lookup;
-        if (lookup && typeof lookup === "object") {
-            if (lookup.local_count || lookup.skipped_reason === "local_candidates_present") {
-                return "Possible options to discuss with a pharmacist";
-            }
-            if (lookup.web_count) return "Other options to discuss with a pharmacist";
-            if (lookup.skipped_reason === "lookup_disabled") return "No additional options are listed";
-            if (lookup.skipped_reason === "no_validated_candidates") return "No additional options could be verified";
-        }
-        const status = med && med.alternatives_status;
-        if (status === "local_dataset") return "Possible options to discuss with a pharmacist";
-        if (status === "web_model") return "Other options to discuss with a pharmacist";
-        if (status === "web_empty") return "No additional options could be verified";
-        if (status === "web_disabled" || webLookupEnabled === false) {
-            return "No additional options are listed";
-        }
-        return "No additional options are listed";
-    }
-
-  function alternativeNames(med) {
-    const local = safeList(med && med.substitutes);
-    if (local.length) return local;
-    return safeList(med && med.web_alternatives).map((item) => (item && item.name) || item).filter(Boolean);
-  }
-
   function pipelineSummary(pipeline) {
     if (!pipeline || typeof pipeline !== "object") return "";
     const parts = [];
@@ -86,15 +60,57 @@
     return fallback;
   }
 
+  function initConsensusResolution(root) {
+    const scope = root || document;
+    scope.querySelectorAll("[data-consensus-apply]").forEach((button) => {
+      if (button.dataset.consensusBound === "true") return;
+      button.dataset.consensusBound = "true";
+      button.addEventListener("click", () => {
+        const medIndex = button.dataset.medIndex;
+        const field = button.dataset.field;
+        const nextValue = button.dataset.value != null ? button.dataset.value : "";
+        const source = button.dataset.source || "ocr";
+        const fieldset = document.querySelector(`fieldset[data-medication-index="${medIndex}"]`);
+        if (!fieldset) return;
+        const input = fieldset.querySelector(`input[data-field="${field}"]`);
+        if (input) {
+          input.value = nextValue;
+          input.classList.add("consensus-resolved-input");
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        fieldset
+          .querySelectorAll(`[data-consensus-apply][data-field="${field}"]`)
+          .forEach((peer) => {
+            const active = peer === button;
+            peer.setAttribute("aria-pressed", active ? "true" : "false");
+            peer.classList.toggle("is-selected", active);
+          });
+        const statusNode = fieldset.querySelector(".consensus-diff-status");
+        if (statusNode) {
+          const sourceLabel = source === "vlm" ? "Vision" : "OCR";
+          statusNode.textContent = `Applied ${sourceLabel} reading for ${field}: ${nextValue}. Ready to save.`;
+        }
+      });
+    });
+  }
+
+  if (typeof document !== "undefined") {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", () => initConsensusResolution(document));
+    } else {
+      initConsensusResolution(document);
+    }
+  }
+
   global.SimpliScribeUI = {
     safeList,
     setText,
     renderChips,
     formatPackAndManufacturer,
-    alternativeLabel,
-    alternativeNames,
     pipelineSummary,
     showBanner,
     errorMessage,
+    initConsensusResolution,
   };
 })(window);

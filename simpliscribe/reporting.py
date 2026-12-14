@@ -4,7 +4,7 @@ from io import BytesIO
 from typing import Any
 
 from reportlab.lib import colors
-from reportlab.lib.enums import TA_LEFT
+from reportlab.lib.enums import TA_CENTER, TA_LEFT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
@@ -210,6 +210,42 @@ def build_pdf_report(analysis: dict[str, Any], app_name: str) -> bytes:
         borderRadius=6,
     )
 
+    schedule_header_style = ParagraphStyle(
+        "ScheduleHeader",
+        parent=body_style,
+        fontName="Helvetica-Bold",
+        fontSize=7.5,
+        leading=9.5,
+        textColor=colors.white,
+        alignment=TA_LEFT,
+    )
+    schedule_header_center_style = ParagraphStyle(
+        "ScheduleHeaderCenter",
+        parent=schedule_header_style,
+        alignment=TA_CENTER,
+    )
+    schedule_cell_style = ParagraphStyle(
+        "ScheduleCell",
+        parent=body_style,
+        fontSize=8.0,
+        leading=10.5,
+        textColor=ink,
+        alignment=TA_LEFT,
+    )
+    schedule_slot_active_style = ParagraphStyle(
+        "ScheduleSlotActive",
+        parent=schedule_cell_style,
+        fontName="Helvetica-Bold",
+        textColor=colors.HexColor("#0f766e"),
+        alignment=TA_CENTER,
+    )
+    schedule_slot_inactive_style = ParagraphStyle(
+        "ScheduleSlotInactive",
+        parent=schedule_cell_style,
+        textColor=colors.HexColor("#64748b"),
+        alignment=TA_CENTER,
+    )
+
     medications = analysis.get("medications") if isinstance(analysis.get("medications"), list) else []
     dataset_names = sorted({name for med in medications for name in safe_list(med.get("source_datasets"))})
     file_name = safe_text(analysis.get("filename"), "Prescription Upload")
@@ -288,7 +324,97 @@ def build_pdf_report(analysis: dict[str, Any], app_name: str) -> bytes:
             note_style,
         )
     )
-    story.append(Spacer(1, 12))
+    duplicate_warnings = pipeline.get("duplicate_salt_warnings") if isinstance(pipeline.get("duplicate_salt_warnings"), list) else []
+    if duplicate_warnings:
+        dup_lines = ["Duplicate active ingredient detected — verify with pharmacist/clinician."]
+        for dup in duplicate_warnings:
+            if not isinstance(dup, dict):
+                continue
+            meds_text = ", ".join(
+                f"{item.get('name', 'Unknown')} ({item.get('strength', 'N/A')})"
+                for item in (dup.get("medications") or [])
+                if isinstance(item, dict)
+            )
+            cum_text = (
+                f" | combined single-dose total {dup['cumulative_strength_mg']} mg"
+                if dup.get("cumulative_strength_mg") is not None
+                else ""
+            )
+            dup_lines.append(f"- {safe_text(dup.get('display_salt'), 'Shared ingredient')}: {meds_text}{cum_text}")
+        story.append(Spacer(1, 8))
+        story.append(paragraph("\n".join(dup_lines), warning_style))
+    story.append(Spacer(1, 10))
+    if medications:
+        story.append(paragraph("Daily Dosing Schedule (Verify Before Use)", heading_style))
+        schedule_rows: list[list[Paragraph]] = [
+            [
+                paragraph("Medicine", schedule_header_style),
+                paragraph("Strength", schedule_header_style),
+                paragraph("Morning", schedule_header_center_style),
+                paragraph("Afternoon", schedule_header_center_style),
+                paragraph("Evening", schedule_header_center_style),
+                paragraph("Night", schedule_header_center_style),
+                paragraph("Meal Timing", schedule_header_style),
+                paragraph("Duration &amp; Total Units", schedule_header_style),
+            ]
+        ]
+        schedule_style_cmds: list[Any] = [
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0f766e")),
+            ("BOX", (0, 0), (-1, -1), 0.6, colors.HexColor("#cbd5e1")),
+            ("INNERGRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#e2e8f0")),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 4),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ]
+        for row_idx, med in enumerate(medications, start=1):
+            sig = med.get("sig") if isinstance(med.get("sig"), dict) else None
+            if row_idx % 2 == 0:
+                schedule_style_cmds.append(("BACKGROUND", (0, row_idx), (-1, row_idx), colors.HexColor("#f8fafc")))
+            slot_cells: list[Paragraph] = []
+            for col_idx, slot_key in enumerate(("morning", "afternoon", "evening", "night"), start=2):
+                val = sig.get(slot_key) if sig else None
+                if isinstance(val, (int, float)) and val > 0:
+                    slot_cells.append(paragraph(str(val), schedule_slot_active_style))
+                    schedule_style_cmds.append(("BACKGROUND", (col_idx, row_idx), (col_idx, row_idx), colors.HexColor("#ccfbf1")))
+                else:
+                    slot_cells.append(paragraph("—", schedule_slot_inactive_style))
+            if sig:
+                meal_text = safe_text(sig.get("timing_label"), "")
+                if not meal_text:
+                    rel = sig.get("meal_relation")
+                    meal_text = "After food" if rel == "after_food" else ("Before food" if rel == "before_food" else "Any time")
+                dur_base = safe_text(med.get("duration"), "N/A")
+                total_units = sig.get("total_units")
+                if total_units is not None:
+                    unit_word = "unit" if float(total_units) == 1.0 else "units"
+                    dur_cell = f"STAT ({total_units} {unit_word})" if dur_base == "N/A" and sig.get("is_stat") else f"{dur_base} ({total_units} {unit_word})"
+                elif sig.get("is_sos"):
+                    dur_cell = f"{dur_base} (SOS)"
+                else:
+                    dur_cell = dur_base
+            else:
+                meal_text = safe_text(med.get("frequency"), "—")
+                dur_cell = safe_text(med.get("duration"), "N/A")
+
+            schedule_rows.append([
+                paragraph(safe_text(med.get("name"), "Unknown"), schedule_cell_style),
+                paragraph(safe_text(med.get("dosage"), "N/A"), schedule_cell_style),
+                *slot_cells,
+                paragraph(meal_text, schedule_cell_style),
+                paragraph(dur_cell, schedule_cell_style),
+            ])
+        schedule_table = Table(
+            schedule_rows,
+            colWidths=[38 * mm, 18 * mm, 14 * mm, 16 * mm, 14 * mm, 13 * mm, 25 * mm, 30 * mm],
+            hAlign="LEFT",
+        )
+        schedule_table.setStyle(TableStyle(schedule_style_cmds))
+        story.append(schedule_table)
+        story.append(Spacer(1, 10))
+    else:
+        story.append(Spacer(1, 2))
     story.append(paragraph(f"Medication summary ({len(medications)})", title_style))
     story.append(paragraph("Read each direction beside the original prescription. Orange review boxes identify fields that need extra attention.", subheading_style))
     story.append(Spacer(1, 8))
@@ -308,8 +434,11 @@ def build_pdf_report(analysis: dict[str, Any], app_name: str) -> bytes:
 
     for index, med in enumerate(medications, start=1):
         medication_name = safe_text(med.get("name"), "Unknown medication")
-        review_reasons = safe_list(med.get("review_reasons"))
-        requires_review = bool(med.get("requires_review")) or bool(review_reasons)
+        dosing_flags = safe_list(med.get("dosing_flags"))
+        dosing_flag_set = set(dosing_flags)
+        review_reasons = [reason for reason in safe_list(med.get("review_reasons")) if reason not in dosing_flag_set]
+        requires_review = bool(med.get("requires_review")) or bool(review_reasons) or bool(dosing_flags)
+        sig = med.get("sig") if isinstance(med.get("sig"), dict) else None
         direction = " | ".join(
             [
                 safe_text(med.get("dosage"), "Dose not captured"),
@@ -333,11 +462,31 @@ def build_pdf_report(analysis: dict[str, Any], app_name: str) -> bytes:
         )
 
         medication_card: list[Any] = [med_header, Spacer(1, 4), direction_table]
-        if requires_review:
+        if med.get("patient_entered"):
+            medication_card.extend([Spacer(1, 4), paragraph("Patient-entered line. A pharmacist must verify it against the original prescription.", warning_style)])
+        if med.get("lasa_risk"):
+            neighbors = med.get("lasa_neighbors") if isinstance(med.get("lasa_neighbors"), list) else []
+            neighbor_text = ", ".join(
+                f"{item.get('name', '')} ({item.get('composition', '')})" if item.get("composition") else str(item.get("name", ""))
+                for item in neighbors[:2]
+                if isinstance(item, dict)
+            )
+            lasa_msg = (
+                f"Look-alike/sound-alike (LASA) risk: verify against {neighbor_text}."
+                if neighbor_text
+                else "Look-alike/sound-alike (LASA) risk: verify spelling and active ingredient against the original prescription."
+            )
+            medication_card.extend([Spacer(1, 4), paragraph(lasa_msg, warning_style)])
+        if dosing_flags:
+            medication_card.extend([Spacer(1, 4), paragraph("Dosing check: " + " ".join(dosing_flags), warning_style)])
+        if review_reasons or (requires_review and not dosing_flags):
             review_text = " ".join(f"{position}. {reason}" for position, reason in enumerate(review_reasons, start=1)) or "Confirm this medication against the original prescription."
             medication_card.extend([Spacer(1, 4), paragraph(f"Needs review: {review_text}", warning_style)])
         detail_rows = []
-        for label, value in (
+        detail_pairs: list[tuple[str, Any]] = []
+        if sig and isinstance(sig.get("human_schedule"), str) and sig["human_schedule"].strip():
+            detail_pairs.append(("Compiled schedule", sig["human_schedule"]))
+        detail_pairs.extend([
             ("Composition", med.get("composition")),
             ("Manufacturer", med.get("manufacturer")),
             ("Pack size", med.get("pack_size")),
@@ -346,23 +495,11 @@ def build_pdf_report(analysis: dict[str, Any], app_name: str) -> bytes:
             ("Common uses", ", ".join(safe_list(med.get("uses")))),
             ("Side effects", ", ".join(safe_list(med.get("side_effects"))[:8])),
             ("If unavailable - local dataset (not a switch instruction)", ", ".join(safe_list(med.get("substitutes"))[:6])),
-            ("If unavailable - web/model (not a switch instruction)", ", ".join(str(item.get("name", "")) for item in med.get("web_alternatives", []) if isinstance(item, dict))),
             ("Reference classes", "; ".join(item for item in (med.get("therapeutic_class"), med.get("chemical_class"), med.get("action_class")) if isinstance(item, str) and item.strip())),
-        ):
+        ])
+        for label, value in detail_pairs:
             if isinstance(value, str) and value.strip():
                 detail_rows.append([paragraph(label, meta_style), paragraph(value.strip(), body_style)])
-        lookup = med.get("alternatives_lookup") if isinstance(med.get("alternatives_lookup"), dict) else {}
-        skipped = str(lookup.get("skipped_reason") or "")
-        if skipped == "lookup_disabled":
-            detail_rows.append([
-                paragraph("Unavailable-medicine lookup", meta_style),
-                paragraph("Local dataset had no same-composition brands. Web/model lookup was off.", body_style),
-            ])
-        elif skipped == "no_validated_candidates":
-            detail_rows.append([
-                paragraph("Unavailable-medicine lookup", meta_style),
-                paragraph("Web/model lookup ran but no names passed local dataset validation.", body_style),
-            ])
         if detail_rows:
             medication_card.extend([Spacer(1, 4), build_detail_table(detail_rows, [38 * mm, 130 * mm], background="#f8fafc")])
         medication_card.append(Spacer(1, 9))
@@ -385,6 +522,17 @@ def build_pdf_report(analysis: dict[str, Any], app_name: str) -> bytes:
         [paragraph("Review status", meta_style), paragraph(display_status(analysis.get("review_status")), body_style)],
         [paragraph("Prior review states", meta_style), paragraph(str(len(review_versions)), body_style)],
     ]
+    consensus_meta = pipeline.get("consensus") if isinstance(pipeline.get("consensus"), dict) else None
+    if consensus_meta and str(consensus_meta.get("mode") or "") in {"dual_consensus", "vlm_fallback"}:
+        vision_state = "Vision used" if consensus_meta.get("vision_used") else "OCR fallback only"
+        consensus_summary = (
+            f"{consensus_meta.get('mode')} ({vision_state}) — "
+            f"agreed: {int(consensus_meta.get('agreed_count') or 0)}, "
+            f"conflicts: {int(consensus_meta.get('conflict_count') or 0)}, "
+            f"OCR-only: {int(consensus_meta.get('ocr_only_count') or 0)}, "
+            f"Vision-only: {int(consensus_meta.get('vlm_only_count') or 0)}"
+        )
+        trace_rows.append([paragraph("Verification consensus", meta_style), paragraph(consensus_summary, body_style)])
     if pipeline.get("degraded") or pipeline.get("error_code"):
         trace_rows.append([
             paragraph("Degraded output", meta_style),

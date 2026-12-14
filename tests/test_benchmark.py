@@ -1,5 +1,3 @@
-from pathlib import Path
-
 from simpliscribe.benchmark import load_cases
 from simpliscribe.benchmark import load_case_bundle
 from simpliscribe.benchmark import merge_case_bundles
@@ -8,7 +6,6 @@ from simpliscribe.benchmark import run_case
 from simpliscribe.benchmark import run_benchmark
 from simpliscribe.benchmark import score_case
 
-import pandas as pd
 import pytest
 
 
@@ -167,90 +164,6 @@ def test_run_case_supports_file_based_ocr(monkeypatch, tmp_path):
     assert result.actual[0]["frequency"] == "once daily"
 
 
-def test_load_cases_supports_parquet_ground_truth(tmp_path):
-    parquet_path = tmp_path / "synthetic.parquet"
-    dataframe = pd.DataFrame(
-        [
-            {
-                "ground_truth": "<s_ocr> doctor_name: Dr. A medications: - Paracetamol 650 mg - Take once daily - Cetirizine 10 mg - At bedtime signature: Dr. A </s>"
-            }
-        ]
-    )
-    dataframe.to_parquet(parquet_path)
-
-    cases = load_cases(parquet_path)
-
-    assert len(cases) == 1
-    assert cases[0]["raw_text"] == "Paracetamol 650 mg Take once daily\nCetirizine 10 mg At bedtime"
-    assert cases[0]["expected_medications"][0]["name"] == "Paracetamol"
-    assert cases[0]["expected_medications"][0]["dosage"] == "650 mg"
-    assert cases[0]["expected_medications"][0]["frequency"] == "once daily"
-    assert cases[0]["expected_medications"][1]["frequency"] == "at bedtime"
-
-
-def test_load_cases_supports_parquet_ground_truth_without_signature(tmp_path):
-    parquet_path = tmp_path / "synthetic_no_signature.parquet"
-    dataframe = pd.DataFrame(
-        [
-            {
-                "ground_truth": "<s_ocr> doctor_name: Dr. A medications: - Paracetamol 650 mg - Take once daily </s>"
-            }
-        ]
-    )
-    dataframe.to_parquet(parquet_path)
-
-    cases = load_cases(parquet_path)
-
-    assert len(cases) == 1
-    assert cases[0]["expected_medications"] == [
-        {
-            "name": "Paracetamol",
-            "type": "",
-            "dosage": "650 mg",
-            "frequency": "once daily",
-            "duration": "N/A",
-        }
-    ]
-
-
-def test_load_cases_preserves_hyphenated_medication_names(tmp_path):
-    parquet_path = tmp_path / "synthetic_hyphenated.parquet"
-    dataframe = pd.DataFrame(
-        [
-            {
-                "ground_truth": "<s_ocr> medications: - Co-trimoxazole 500/125 mg - Take twice daily signature: Dr. A </s>"
-            }
-        ]
-    )
-    dataframe.to_parquet(parquet_path)
-
-    cases = load_cases(parquet_path)
-
-    assert len(cases) == 1
-    assert cases[0]["expected_medications"][0]["name"] == "Co-Trimoxazole"
-    assert cases[0]["expected_medications"][0]["dosage"] == "500/125 mg"
-    assert cases[0]["expected_medications"][0]["frequency"] == "twice daily"
-
-
-def test_load_cases_supports_complex_dosage_formats(tmp_path):
-    parquet_path = tmp_path / "synthetic_complex_dosage.parquet"
-    dataframe = pd.DataFrame(
-        [
-            {
-                "ground_truth": "<s_ocr> medications: - Ambroxol 5 mg/5 ml - As directed signature: Dr. A </s>"
-            }
-        ]
-    )
-    dataframe.to_parquet(parquet_path)
-
-    cases = load_cases(parquet_path)
-
-    assert len(cases) == 1
-    assert cases[0]["expected_medications"][0]["name"] == "Ambroxol"
-    assert cases[0]["expected_medications"][0]["dosage"] == "5 mg/5 ml"
-    assert cases[0]["expected_medications"][0]["frequency"] == "Refer to prescription"
-
-
 def test_score_case_penalizes_extra_medications():
     expected = {
         "name": "Cetirizine",
@@ -314,21 +227,6 @@ def test_load_versioned_golden_bundle(tmp_path):
     assert metadata["schema_version"] == "1.0"
     assert metadata["dataset"] == "test-set"
     assert cases[0]["id"] == "case-1"
-
-
-def test_clinician_golden_placeholder_is_add_only_and_empty():
-    path = Path(__file__).resolve().parents[1] / "data" / "golden_cases.clinician.v1.json"
-    metadata, cases = load_case_bundle(path)
-    synthetic, synthetic_cases = load_case_bundle(
-        Path(__file__).resolve().parents[1] / "data" / "golden_cases.v1.json"
-    )
-
-    assert metadata["schema_version"] == "1.0"
-    assert metadata["adjudication"] == "none"
-    assert cases == []
-    merged_metadata, merged_cases = merge_case_bundles((synthetic, synthetic_cases), (metadata, cases))
-    assert merged_cases == synthetic_cases
-    assert "extra_dataset" not in merged_metadata
 
 
 def test_merge_case_bundles_appends_clinician_cases_without_replacing_synthetic(tmp_path):

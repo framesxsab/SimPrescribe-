@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.ops
+
 REPO = Path(__file__).resolve().parents[1]
 PS1 = REPO / "scripts" / "verify-postgres-recovery.ps1"
 SH = REPO / "scripts" / "verify-postgres-recovery.sh"

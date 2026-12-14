@@ -3,11 +3,13 @@ from io import BytesIO
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from simpliscribe.config import settings
 from simpliscribe.inference import fallback_extract, structure_medications
 from simpliscribe.main import app
 from simpliscribe.ocr import OCRLine, OCRResult
 from simpliscribe.schemas import HEADER_FIELDS, PIPELINE_CORE_FIELDS
-from simpliscribe.storage import append_history, save_history
+from simpliscribe.storage import append_history, get_prescription_file, save_history
+from tests.helpers import run_staged_analysis
 from tests.test_app import csrf_for
 
 
@@ -36,7 +38,7 @@ def test_structure_medications_pipeline_contract():
     assert isinstance(result["medications"], list)
 
 
-def test_analyze_json_includes_review_and_ocr_pipeline(monkeypatch):
+def test_staged_analysis_includes_review_and_ocr_pipeline(monkeypatch):
     original_history = []
 
     async def run_inline(func, *args, **kwargs):
@@ -49,21 +51,25 @@ def test_analyze_json_includes_review_and_ocr_pipeline(monkeypatch):
     )
     image_buffer = BytesIO()
     Image.new("RGB", (1, 1), "white").save(image_buffer, format="PNG")
+    analysis_id = None
     try:
-        response = client.post(
-            "/api/analyze",
-            data={"consent": "true", "csrf": csrf_for(client)},
-            files={"file": ("rx.png", image_buffer.getvalue(), "image/png")},
+        start_resp, process_resp, payload = run_staged_analysis(
+            client, image_buffer.getvalue(), "rx.png", csrf=csrf_for(client)
         )
-        assert response.status_code == 200
-        payload = response.json()
+        assert start_resp.status_code == 201
+        analysis_id = start_resp.json()["analysis_id"]
+        assert process_resp.status_code == 200
+        assert process_resp.json()["prescription_state"] == "review_required"
         assert payload["review_status"] == "needs_review"
-        assert "analysis_id" in payload
+        assert payload["id"] == analysis_id
         assert payload["pipeline"]["human_review_required"] is True
         assert "ocr_confidence" in payload["pipeline"]
-        assert "ocr_warnings" in payload["pipeline"]
         original_history = payload
     finally:
+        if analysis_id:
+            source = get_prescription_file(analysis_id)
+            if source:
+                (settings.prescription_storage_dir / source["storage_name"]).unlink(missing_ok=True)
         save_history([])
     assert original_history["id"]
 

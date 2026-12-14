@@ -8,7 +8,7 @@ help:
 	@echo "  make lint          Run ruff linter check"
 	@echo "  make coverage      Run pytest with coverage report"
 	@echo "  make benchmark     Run clinical golden regression benchmark"
-	@echo "  make build-index   Build/update dense prescription embeddings vector index"
+	@echo "  make build-index   Build/update local medicine lexicon SQLite index"
 	@echo "  make run           Start development server on port 8000"
 	@echo "  make docker-build  Build Docker image"
 	@echo "  make docker-prod   Start production stack with Docker Compose"
@@ -33,7 +33,7 @@ benchmark:
 	python -m simpliscribe.benchmark --cases data/golden_cases.v1.json
 
 build-index:
-	python scripts/build_embeddings.py --benchmark
+	python -m simpliscribe.build_lexicon_index
 
 run:
 	uvicorn app:app --host 127.0.0.1 --port 8000 --reload

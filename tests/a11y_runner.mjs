@@ -37,7 +37,8 @@ const env = {
   DATABASE_URL: databaseUrl,
   PRESCRIPTION_STORAGE_DIR: storageDir,
   PYTHONPATH: [root, process.env.PYTHONPATH || ""].filter(Boolean).join(process.platform === "win32" ? ";" : ":"),
-  ALTERNATIVES_ENABLED: "false",
+  ADMIN_EMAIL: email,
+  ADMIN_PASSWORD: password,
   A11Y_EMAIL: email,
   A11Y_PASSWORD: password,
   SIMPLISCRIBE_BASE_URL: baseUrl,
@@ -48,6 +49,14 @@ let logDescriptor = null;
 let exitCode = 1;
 
 try {
+  const migrated = spawnSync(python, ["-m", "alembic", "upgrade", "head"], {
+    cwd: root,
+    env,
+    encoding: "utf8",
+  });
+  if (migrated.error || migrated.status !== 0) {
+    throw new Error("Could not migrate accessibility database: " + (migrated.stderr || migrated.error || migrated.status));
+  }
   const seeded = spawnSync(python, [join(root, "tests", "a11y_seed.py")], {
     cwd: root,
     env,
@@ -78,7 +87,7 @@ try {
   });
 
   await waitForHealth(server, baseUrl, logPath);
-  console.log("Accessibility fixture ready: isolated SQLite DB, synthetic patient, four analysis states, owned order.");
+  console.log("Accessibility fixture ready: isolated SQLite DB, bootstrap admin, three analysis states.");
 
   const cliPath = join(root, "node_modules", "playwright", "cli.js");
   if (!existsSync(cliPath)) {

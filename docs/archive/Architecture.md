@@ -25,3 +25,7 @@ OCR reader initialization runs once in a background lifespan task for non-test p
 - `simpliscribe/marketplace.py`: matching, inventory, quoting, stock checks, and order transitions.
 - `simpliscribe/storage.py`: relational schema and persistence primitives.
 - `simpliscribe/optional_reference_index.py`: versioned optional-reference index builder, validation, and targeted lookup.
+
+## Disposable presentation environment
+
+`python -m scripts.presentation_demo prepare|serve|reset` uses the existing Windows Python 3.11 runtime, migrations, seed script, cached OCR and reference indexes. Generated credentials, SQLite data, private synthetic sources and evidence stay in a marked ignored `tmp/presentation-demo-*` directory; serving binds only loopback. Reset clears only validated synthetic database rows and preserves schema/models/evidence. Product routes and order transitions are unchanged. Exact commands and limits are in [DEMO_RUNBOOK.md](docs/DEMO_RUNBOOK.md).

@@ -1,8 +1,8 @@
+import re
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from simpliscribe.retrieval import FastPrescriptionRetriever
 from simpliscribe.main import app
 
 
@@ -12,24 +12,23 @@ def test_favicon_redirects_to_existing_static_asset():
     assert response.headers["location"] == "/static/favicon.svg"
 
 
-def test_clean_install_can_run_without_a_generated_similarity_index(tmp_path, monkeypatch):
-    retriever = FastPrescriptionRetriever(index_path=tmp_path / "absent.npz")
-    monkeypatch.setattr("simpliscribe.main.get_retriever", lambda: retriever)
+def test_clean_install_live_and_health_endpoints():
     client = TestClient(app)
 
     assert client.get("/api/live").status_code == 200
     assert client.get("/api/health").status_code == 200
-    response = client.get("/api/retrieval/similar?q=Paracetamol")
-    assert response.status_code == 200
-    assert response.json()["results"] == []
-    assert not retriever.is_ready()
 
 
-def test_similarity_index_is_ignored_and_excluded_from_distributions():
-    root = Path(__file__).resolve().parents[1]
-    gitignore = (root / ".gitignore").read_text(encoding="utf-8")
-    manifest = (root / "MANIFEST.in").read_text(encoding="utf-8")
+def test_env_example_and_config_parity():
+    root = Path(__file__).resolve().parent.parent
+    config_text = (root / "simpliscribe" / "config.py").read_text(encoding="utf-8")
+    env_example_text = (root / ".env.example").read_text(encoding="utf-8")
 
-    assert "data/embeddings/*.npz" in gitignore
-    assert "*.npz" in manifest
-    assert "prune synthetic_prescription_dataset" in manifest
+    config_keys = set(re.findall(r'os\.environ\.get\(\s*"([A-Z0-9_]+)"', config_text))
+    assert config_keys
+    missing = [
+        key
+        for key in sorted(config_keys)
+        if not re.search(rf"^\s*(?:#\s*)?{re.escape(key)}=", env_example_text, flags=re.MULTILINE)
+    ]
+    assert missing == [], f"Keys missing from .env.example: {missing}"

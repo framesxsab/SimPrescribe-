@@ -29,7 +29,7 @@ jobs:
           fi
       - run: pip install -r requirements.txt -r requirements-dev.txt
       - name: Ruff check baseline
-        run: ruff check app.py simpliscribe tests
+        run: ruff check app.py simpliscribe tests scripts
       - name: Check ASGI entrypoint
         run: python -c "from app import app; assert app.title"
       - name: Pytest with coverage report
@@ -47,12 +47,23 @@ jobs:
       - name: Run synthetic golden quality gate
         env:
           INFERENCE_PROVIDER: fallback
+          CONSENSUS_MODE: ocr_only
         run: >-
           python -m simpliscribe.benchmark
           --cases data/golden_cases.v1.json
           --output data/benchmark_runs/ci.json
           --min-f1 0.85
           --max-hallucination-rate 0.10
+      - name: Run hard-text regression gate
+        env:
+          INFERENCE_PROVIDER: fallback
+          CONSENSUS_MODE: ocr_only
+        run: >-
+          python -m simpliscribe.benchmark
+          --cases data/eval_hard_text.v1.json
+          --output data/benchmark_runs/ci_hard_text.json
+          --min-f1 0.95
+          --max-hallucination-rate 0.05
 
   docker-image:
     runs-on: ubuntu-latest
@@ -103,7 +114,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y postgresql-client
-          pip install "alembic==1.19.1" "SQLAlchemy==2.0.51" "psycopg[binary]==3.3.4" "python-dotenv==1.2.2"
+          pip install "alembic==1.19.1" "SQLAlchemy==2.0.51" "psycopg[binary]==3.3.4" "python-dotenv==1.2.2" "pytest==9.0.2"
+      - name: Run ops recovery runbook tests
+        run: pytest -q -m ops
       - name: Create disposable restore database
         run: psql -d postgres -c "CREATE DATABASE simpliscribe_restore_test;"
       - name: Apply Alembic to source database

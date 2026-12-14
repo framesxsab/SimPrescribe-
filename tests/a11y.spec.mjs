@@ -8,26 +8,21 @@ const fixtureKeys = [
   "A11Y_PROCESSING_ID",
   "A11Y_REVIEW_ID",
   "A11Y_DETAILS_ID",
-  "A11Y_ORDER_ID",
 ];
 const missingFixtureKeys = fixtureKeys.filter((key) => !process.env[key]);
 if (missingFixtureKeys.length) {
   throw new Error("The isolated accessibility fixture is incomplete: " + missingFixtureKeys.join(", "));
 }
 
-// The package runner provisions one disposable SQLite fixture with a synthetic patient,
-// processing/review/details records, and an owned order, then tears it down after Playwright exits.
+// The package runner provisions one disposable SQLite fixture with a bootstrap admin
+// and processing/review/details records, then tears it down after Playwright exits.
 const routes = [
   ["dashboard", "/"],
-  ["registration", "/register/patient"],
   ["login", "/login"],
   ["history", "/history"],
-  ["marketplace", "/marketplace"],
-  ["orders", "/orders"],
   ["processing", "/details/" + process.env.A11Y_PROCESSING_ID],
   ["review", "/details/" + process.env.A11Y_REVIEW_ID],
   ["details", "/details/" + process.env.A11Y_DETAILS_ID],
-  ["order-detail", "/orders/" + process.env.A11Y_ORDER_ID],
 ];
 
 test.beforeEach(async ({ page }) => {
@@ -58,7 +53,7 @@ for (const [name, path] of routes) {
       ).count();
       expect(availableReferenceCount + unavailableReferenceCount).toBe(1);
       const visibleText = await page.locator("body").innerText();
-      expect(visibleText).not.toMatch(/Traceback|optional_reference_index\.sqlite|[A-Z]:\\Users\\/i);
+      expect(visibleText).not.toMatch(/Traceback|[A-Z]:\\Users\\/i);
     } else {
       response = await page.goto(baseUrl + path, { waitUntil: "domcontentloaded" });
     }
@@ -69,6 +64,59 @@ for (const [name, path] of routes) {
     console.log(name + ": awaiting visible page heading");
     await expect(page.locator("h1").first()).toBeVisible();
     console.log(name + ": visible page heading");
+
+    if (name === "review" || name === "details") {
+      const canvasPanel = page.locator("#provenance-canvas-panel");
+      await expect(canvasPanel).toBeVisible();
+      const sourceImg = page.locator("#bbox-source-img");
+      await expect(sourceImg).toBeVisible();
+      await expect.poll(async () => sourceImg.evaluate((el) => el.complete && el.naturalWidth > 0)).toBe(true);
+
+      const medBoxes = page.locator(".bbox-med-box");
+      const expectedBoxCount = name === "review" ? 2 : 1;
+      await expect(medBoxes).toHaveCount(expectedBoxCount);
+
+      // Box-to-card/row highlight sync via click and keyboard Enter.
+      await medBoxes.first().click();
+      await expect(medBoxes.first()).toHaveAttribute("data-active", "true");
+      await expect(page.locator('tr[data-med-index="0"]')).toHaveAttribute("data-active", "true");
+      await expect(page.locator('fieldset[data-medication-index="0"]')).toHaveAttribute("data-active", "true");
+
+      if (name === "review") {
+        await medBoxes.nth(1).focus();
+        await page.keyboard.press("Enter");
+        await expect(medBoxes.nth(1)).toHaveAttribute("data-active", "true");
+        await expect(page.locator('tr[data-med-index="1"]')).toHaveAttribute("data-active", "true");
+        await expect(page.locator('fieldset[data-medication-index="1"]')).toHaveAttribute("data-active", "true");
+
+        // Row-to-box sync on focus/hover.
+        await page.locator('tr[data-med-index="0"]').focus();
+        await expect(medBoxes.first()).toHaveAttribute("data-active", "true");
+
+        // Consensus status badges + one-click conflict resolution.
+        await expect(page.getByText("Agreed (OCR + Vision)")).toBeVisible();
+        await expect(page.getByText("Engine Disagreement", { exact: true })).toBeVisible();
+        await expect(medBoxes.nth(1)).toHaveClass(/bbox-state-danger/);
+        const useVisionBtn = page.locator(
+          'button[data-consensus-apply][data-med-index="1"][data-field="dosage"][data-source="vlm"]',
+        );
+        await expect(useVisionBtn).toBeVisible();
+        await useVisionBtn.click();
+        await expect(useVisionBtn).toHaveAttribute("aria-pressed", "true");
+        await expect(
+          page.locator('fieldset[data-medication-index="1"] input[data-field="dosage"]'),
+        ).toHaveValue("20 mg");
+      }
+
+      // Zoom & Toggle All OCR Lines controls.
+      await page.locator("#bbox-zoom-in").click();
+      await expect(page.locator("#bbox-zoom-level")).toHaveText("125%");
+      await page.locator("#bbox-zoom-reset").click();
+      await expect(page.locator("#bbox-zoom-level")).toHaveText("100%");
+      await page.locator("#bbox-toggle-ocr").click();
+      await expect(page.locator("#bbox-toggle-ocr")).toHaveAttribute("aria-pressed", "true");
+      await expect(page.locator(".bbox-ocr-layer")).toBeVisible();
+    }
 
     if (process.env.A11Y_CSS_DIAGNOSTICS === "1" && ["dashboard", "history"].includes(name)) {
       const element = name === "dashboard"

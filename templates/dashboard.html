@@ -210,9 +210,6 @@
         <td data-label="" colspan="6" class="px-6 pb-4 pt-0">
             <p class="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">If unavailable</p>
             <div class="med-local-alts flex flex-wrap gap-1.5"></div>
-            <p class="text-[10px] font-bold uppercase tracking-wider text-indigo-500 mt-3 mb-1">Other options to discuss</p>
-            <div class="med-web-alts flex flex-wrap gap-1.5"></div>
-            <p class="hidden mt-2 text-[11px] text-slate-500 med-alt-note"></p>
         </td>
     </tr>
 </template>
@@ -317,15 +314,6 @@
         processingOverlay.setAttribute('aria-busy', 'false');
     }
 
-    function altNote(lookup) {
-        const reason = lookup && lookup.skipped_reason;
-        if (reason === 'local_candidates_present') return 'Possible options are shown for discussion with a pharmacist.';
-        if (reason === 'lookup_disabled') return 'No additional options are listed. Ask a pharmacist if this medicine is unavailable.';
-        if (reason === 'no_validated_candidates') return 'No additional options could be verified.';
-        if (lookup && lookup.web_count) return 'These are information only, not a recommendation to switch.';
-        return 'No additional options are listed for this medicine.';
-    }
-
     function renderPipeline(data) {
         const pipeline = data.pipeline || {};
         const warnings = [...(pipeline.warnings || []), ...(pipeline.ocr_warnings || [])];
@@ -365,13 +353,6 @@
         if (qs('.med-insight')) qs('.med-insight').textContent = med.insight || 'Follow doctor\'s instructions carefully.';
         if (med.requires_review && qs('.med-review')) qs('.med-review').classList.remove('hidden');
         renderChips(qs('.med-local-alts'), med.substitutes, 'No additional options listed');
-        const webNames = safeList(med.web_alternatives).map((item) => item && item.name ? item.name : item);
-        renderChips(qs('.med-web-alts'), webNames, alternativesEnabled ? 'No verified options found' : 'No additional options listed');
-        const note = qs('.med-alt-note');
-        if (note) {
-            note.textContent = altNote(med.alternatives_lookup);
-            note.classList.remove('hidden');
-        }
         medicationsContainer.appendChild(clone);
     }
 

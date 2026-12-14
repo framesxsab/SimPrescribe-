@@ -6,7 +6,7 @@ The application code is MIT licensed (see `LICENSE`). The two bundled medicine d
 
 - Creator/uploader: Shudhanshu Singh.
 - Source: [Kaggle dataset](https://www.kaggle.com/datasets/shudhanshusingh/az-medicine-dataset-of-india), version 1, created 2022-11-17.
-- Source filename: `A_Z_medicines_dataset_of_India.csv` (same filename in this repository).
+- Source filename: `A_Z_medicines_dataset_of_India.csv` (stored at `data/A_Z_medicines_dataset_of_India.csv`).
 - License declared on the source record: [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 - SHA-256: `f89c1cdea39c615151201f15a99082e83c1aac0cd41a742d0f0c3a511c87a2d7`.
 - File contents were compared with the Kaggle version-1 download; the SHA-256 values match.
@@ -15,7 +15,7 @@ The application code is MIT licensed (see `LICENSE`). The two bundled medicine d
 
 - Creator/uploader: Shudhanshu Singh.
 - Source: [Kaggle dataset](https://www.kaggle.com/datasets/shudhanshusingh/250k-medicines-usage-side-effects-and-substitutes), version 1, created 2023-03-23.
-- Source filename: `medicine_dataset.csv`; this repository names the byte-identical file `all_medicine databased.csv`.
+- Source filename: `medicine_dataset.csv`; this repository stores the byte-identical file at `data/medicine_database.csv`.
 - License declared on the source record: [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 - SHA-256: `d4eafe39da664bd96b66930b8630be697b4cc9fa0d03638d523f5d84343b5ae1`.
 - File contents were compared with the Kaggle version-1 download; the SHA-256 values match.

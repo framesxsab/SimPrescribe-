@@ -4,6 +4,29 @@ This changelog records user-visible release changes. Dates use ISO 8601.
 
 ## [Unreleased]
 
+### Added
+
+- **M1 Evaluation Harness (`simpliscribe/benchmark.py`, `data/eval_hard_text.v1.json`):** Multi-tier stress-test benchmark suite with field accuracy, LASA, duplicate-salt, sig-slot, and latency metrics plus `--compare` baseline deltas.
+- **M2 OCR-Aware Entity Linker & Clinical Guards (`simpliscribe/entity_linker.py`):** FTS5 trigram and phonetic candidate retrieval, OCR-confusion weighted edit distance, high-alert LASA salt-margin guard, and cross-brand duplicate-salt detection.
+- **M3 Indian Sig Compiler & Dosing Cards (`simpliscribe/sig_compiler.py`, `simpliscribe/reporting.py`):** Deterministic parsing of Indian dosing notation (`1-0-1`, `BD PC`, `HS`, `SOS`, `STAT`, `x/7`), dosing sanity flags, and visual daily schedule tables in the review UI and PDF reports.
+- **M4 Pre-OCR Quality Gate & BBox Provenance Canvas (`simpliscribe/image_preprocess.py`, `static/bbox_canvas.js`):** `< 100 ms` rejection of unreadable/blank/blurred scans, OpenCV shadow flattening + deskew with exact inverse-affine polygon mapping, and interactive zoom/pan source-scan bounding-box highlighting.
+- **M5 Document-VLM Consensus Engine (`simpliscribe/vision_client.py`, `simpliscribe/consensus.py`):** Fail-open OpenAI-compatible Vision-LLM client (`CONSENSUS_MODE=ocr_only|dual_consensus|vlm_fallback`) with mandatory deterministic grounding, field-level conflict detection, one-click OCR-vs-Vision resolution in `/details/{id}`, and consensus telemetry in benchmarks and PDF traces.
+
+### Fixed
+
+- Fixed M4 preprocessor `p95` tail latency by gating morphological shadow flattening/CLAHE to uneven/low-contrast scans and capping deskew output dimensions while keeping inverse-affine coordinate mapping exact.
+
+### Removed
+
+- Removed the pharmacy marketplace MVP, patient/pharmacy registration, orders/inventory, OIDC, and multi-role RBAC; retained single bootstrap admin login and owner-scoped `/api/audit` (+ CSV export).
+- Removed the semantic vector cache / similarity retrieval (`retrieval.py`, `scripts/build_embeddings.py`, `vector_cache` table), off-box web/model alternatives (`alternatives.py`, `ddgs`), `huggingface` inference provider, custom `local_model_server.py`, legacy `/api/analyze` route, and Parquet benchmark loader.
+- Removed runtime `ensure_schema()` bootstrap and squashed Alembic migrations into `0001_initial`.
+
+### Changed
+
+- Merged `optional_reference_index.py` into `simpliscribe/lexicon_index.py` (`data/medicine_lexicon.sqlite`) and moved source CSVs under `data/`.
+- Isolated PostgreSQL recovery runbook tests behind `@pytest.mark.ops` so default `pytest` runs without Postgres CLI binaries.
+
 ## [0.2.0-rc.1] - 2026-09-28
 
 ### Added
