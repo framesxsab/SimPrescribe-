@@ -9,6 +9,79 @@ body { font-family: Inter, sans-serif; }
 .bg-amber-100 { background-color: #fef3c7; }
 .border-amber-300 { border-color: #fcd34d; }
 .text-amber-900 { color: #78350f; }
+.sig-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin-top: 0.375rem;
+}
+.sig-slot {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.125rem 0.375rem;
+  border-radius: 0.375rem;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  line-height: 1.25;
+}
+.sig-slot-active {
+  background: #0f766e;
+  color: #ffffff;
+  border: 1px solid #0f766e;
+}
+.sig-slot-inactive {
+  background: #f1f5f9;
+  color: #475569;
+  border: 1px solid #cbd5e1;
+}
+.sig-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 0.375rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 9999px;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  line-height: 1.25;
+}
+.sig-pill-meal {
+  background: #e0f2fe;
+  color: #0c4a6e;
+  border: 1px solid #7dd3fc;
+}
+.sig-pill-bedtime {
+  background: #ede9fe;
+  color: #4c1d95;
+  border: 1px solid #c4b5fd;
+}
+.sig-pill-sos {
+  background: #fef3c7;
+  color: #78350f;
+  border: 1px solid #fcd34d;
+}
+.sig-units {
+  display: inline-block;
+  margin-top: 0.375rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 0.375rem;
+  background: #f8fafc;
+  color: #1e293b;
+  border: 1px solid #cbd5e1;
+  font-size: 0.6875rem;
+  font-weight: 700;
+}
+.dosing-flag-badge {
+  display: block;
+  margin-top: 0.375rem;
+  padding: 0.25rem 0.5rem;
+  border-radius: 0.375rem;
+  background: #fff1f2;
+  color: #881337;
+  border: 1px solid #fda4af;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
 .text-white { color: #fff; }
 .hover\:text-primary:hover { color: #0f766e; }
 .skip-link {

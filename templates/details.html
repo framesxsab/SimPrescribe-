@@ -149,6 +149,11 @@
                                         {% if med.requires_review %}
                                         <div class="mt-1 text-[10px] font-bold uppercase tracking-wide text-amber-700">Needs review</div>
                                         {% endif %}
+                                        {% if med.dosing_flags %}
+                                        {% for flag in med.dosing_flags %}
+                                        <div class="dosing-flag-badge">{{ flag }}</div>
+                                        {% endfor %}
+                                        {% endif %}
                                         {% if med.patient_entered %}
                                         <div class="mt-1 text-[10px] font-bold text-amber-700">Patient-entered, not OCR-verified</div>
                                         {% endif %}
@@ -164,8 +169,36 @@
                                             {{ med.dosage or 'N/A' }}
                                         </span>
                                     </td>
-                                    <td data-label="How often" class="px-6 py-4 align-top text-sm font-medium text-slate-800">{{ med.frequency or 'N/A' }}</td>
-                                    <td data-label="How long" class="px-6 py-4 align-top text-sm font-medium text-slate-800 whitespace-nowrap">{{ med.duration or 'N/A' }}</td>
+                                    <td data-label="How often" class="px-6 py-4 align-top text-sm font-medium text-slate-800">
+                                        <div>
+                                            <div>{{ med.frequency or 'N/A' }}</div>
+                                            {% if med.sig %}
+                                            <div class="sig-bar" aria-label="Daily dosing slots">
+                                                <span class="sig-slot {% if med.sig.morning %}sig-slot-active{% else %}sig-slot-inactive{% endif %}" title="Morning">M: {{ med.sig.morning }}</span>
+                                                <span class="sig-slot {% if med.sig.afternoon %}sig-slot-active{% else %}sig-slot-inactive{% endif %}" title="Afternoon">A: {{ med.sig.afternoon }}</span>
+                                                <span class="sig-slot {% if med.sig.evening %}sig-slot-active{% else %}sig-slot-inactive{% endif %}" title="Evening">E: {{ med.sig.evening }}</span>
+                                                <span class="sig-slot {% if med.sig.night %}sig-slot-active{% else %}sig-slot-inactive{% endif %}" title="Night">N: {{ med.sig.night }}</span>
+                                            </div>
+                                            {% if med.sig.timing_label %}
+                                            <div>
+                                                <span class="sig-pill {% if med.sig.is_sos or med.sig.is_stat %}sig-pill-sos{% elif med.sig.is_bedtime and med.sig.meal_relation == 'any' %}sig-pill-bedtime{% else %}sig-pill-meal{% endif %}">{{ med.sig.timing_label }}</span>
+                                            </div>
+                                            {% endif %}
+                                            {% endif %}
+                                        </div>
+                                    </td>
+                                    <td data-label="How long" class="px-6 py-4 align-top text-sm font-medium text-slate-800 whitespace-nowrap">
+                                        <div>
+                                            <div>{{ med.duration or 'N/A' }}</div>
+                                            {% if med.sig %}
+                                            {% if med.sig.total_units is not none %}
+                                            <div class="sig-units">{{ med.sig.total_units }} unit{% if med.sig.total_units != 1 %}s{% endif %} total</div>
+                                            {% elif med.sig.is_sos %}
+                                            <div class="sig-units">As needed (variable units)</div>
+                                            {% endif %}
+                                            {% endif %}
+                                        </div>
+                                    </td>
                                     <td class="px-6 py-4 align-top text-xs text-slate-500 leading-relaxed max-w-[220px]">{{ med.insight or '—' }}</td>
                                 </tr>
                                 {% endfor %}

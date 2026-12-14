@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from typing import Any, Mapping
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 HEADER_FIELDS = ("patient_name", "doctor_name", "date")
 PIPELINE_CORE_FIELDS = (
@@ -10,6 +10,41 @@ PIPELINE_CORE_FIELDS = (
     "warnings",
     "human_review_required",
 )
+
+
+class CompiledSig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    morning: float | int = 0
+    afternoon: float | int = 0
+    evening: float | int = 0
+    night: float | int = 0
+    meal_relation: str = "any"
+    timing_label: str = ""
+    duration_days: int | None = None
+    daily_units: float | int | None = None
+    total_units: float | int | None = None
+    is_sos: bool = False
+    is_stat: bool = False
+    is_bedtime: bool = False
+    is_alternate_days: bool = False
+    human_schedule: str = ""
+
+
+class MedicationItem(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    name: str = "Unknown medication"
+    type: str = "Medication"
+    dosage: str = "N/A"
+    frequency: str = "Refer to prescription"
+    duration: str = "N/A"
+    category: str = "General"
+    insight: str = ""
+    requires_review: bool = False
+    review_reasons: list[str] = Field(default_factory=list)
+    sig: CompiledSig | None = None
+    dosing_flags: list[str] = Field(default_factory=list)
 
 
 class LiveResponse(BaseModel):

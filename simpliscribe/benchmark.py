@@ -368,6 +368,12 @@ def calculate_metrics(case_scores: list[CaseScore]) -> dict[str, Any]:
     lasa_rows = [
         row for item in case_scores for row in item.medication_results if row.get("lasa_risk_expected")
     ]
+    non_lasa_rows = [
+        row
+        for item in case_scores
+        for row in item.medication_results
+        if not row.get("lasa_risk_expected") and row.get("actual_medication_index") is not None
+    ]
     sig_total = sum(int(row.get("sig_slot_total", 0)) for item in case_scores for row in item.medication_results)
     sig_matched = sum(int(row.get("sig_slot_matched", 0)) for item in case_scores for row in item.medication_results)
 
@@ -406,6 +412,9 @@ def calculate_metrics(case_scores: list[CaseScore]) -> dict[str, Any]:
         "lasa_flag_recall": round(
             sum(1 for row in lasa_rows if row.get("lasa_risk_actual")) / len(lasa_rows), 4
         ) if lasa_rows else None,
+        "lasa_false_positive_rate": round(
+            sum(1 for row in non_lasa_rows if row.get("lasa_risk_actual")) / len(non_lasa_rows), 4
+        ) if non_lasa_rows else None,
         "duplicate_salt_recall": round(matched_salt_total / expected_salt_total, 4) if expected_salt_total else None,
         "sig_slot_accuracy": round(sig_matched / sig_total, 4) if sig_total else None,
         "unreadable_rejection_rate": round(
@@ -502,6 +511,7 @@ def format_scoreboard(result: dict[str, Any]) -> str:
         f"frequency={_fmt_metric((fields.get('frequency') or {}).get('accuracy'))} "
         f"duration={_fmt_metric((fields.get('duration') or {}).get('accuracy'))}",
         f"Clinical/Safety: lasa_flag_recall={_fmt_metric(metrics.get('lasa_flag_recall'))} "
+        f"lasa_fp_rate={_fmt_metric(metrics.get('lasa_false_positive_rate'))} "
         f"duplicate_salt_recall={_fmt_metric(metrics.get('duplicate_salt_recall'))} "
         f"sig_slot_accuracy={_fmt_metric(metrics.get('sig_slot_accuracy'))} "
         f"unreadable_rejection={_fmt_metric(metrics.get('unreadable_rejection_rate'))}",
@@ -542,6 +552,7 @@ def _comparison_rows(current: dict[str, Any], baseline: dict[str, Any]) -> list[
         ("field.frequency", (base_fields.get("frequency") or {}).get("accuracy"), (cur_fields.get("frequency") or {}).get("accuracy"), 4),
         ("field.duration", (base_fields.get("duration") or {}).get("accuracy"), (cur_fields.get("duration") or {}).get("accuracy"), 4),
         ("lasa_flag_recall", base_m.get("lasa_flag_recall"), cur_m.get("lasa_flag_recall"), 4),
+        ("lasa_false_positive_rate", base_m.get("lasa_false_positive_rate"), cur_m.get("lasa_false_positive_rate"), 4),
         ("duplicate_salt_recall", base_m.get("duplicate_salt_recall"), cur_m.get("duplicate_salt_recall"), 4),
         ("sig_slot_accuracy", base_m.get("sig_slot_accuracy"), cur_m.get("sig_slot_accuracy"), 4),
         ("latency.p50_ms", base_lat.get("p50_ms"), cur_lat.get("p50_ms"), 2),

@@ -18,6 +18,7 @@ from .entity_linker import (
     link_medication_candidate,
 )
 from .schemas import build_pipeline_metadata, coerce_extraction_result, empty_extraction_result
+from .sig_compiler import _extract_numeric_slots, compile_sig
 
 logger = logging.getLogger(__name__)
 _lexicon_lock = Lock()
@@ -53,24 +54,36 @@ FORM_MAP = {
     "cream": "cream",
     "ointment": "ointment",
     "drops": "drops",
+    "eye drops": "eye drops",
+    "inhaler": "inhaler",
+    "rotacap": "capsule",
 }
 
-FORM_PATTERN = r"tab(?:s)?|tablet|cap(?:s)?|capsule|syp|syr|syrup|susp|suspension|inj|injection|tr|tinct(?:ure)?|sol(?:uton|ution)?|elix(?:ir)?|lot(?:ion)?|cream|ointment|drops"
+FORM_PATTERN = r"tab(?:s)?|tablet|cap(?:s)?|capsule|syp|syr|syrup|susp|suspension|inj|injection|tr|tinct(?:ure)?|sol(?:uton|ution)?|elix(?:ir)?|lot(?:ion)?|cream|ointment|eye\s+drops|drops|inhaler|rotacap"
 
 FREQUENCY_MAP = {
     "od": "once daily",
     "bd": "twice daily",
+    "bid": "twice daily",
     "tds": "three times daily",
     "tid": "three times daily",
     "qid": "four times daily",
     "hs": "at bedtime",
+    "qhs": "at bedtime",
     "sos": "as needed",
+    "prn": "as needed",
     "stat": "immediately",
+    "qod": "alternate days",
+    "q6h": "four times daily",
+    "q8h": "three times daily",
+    "q12h": "twice daily",
 }
 
 MEAL_MAP = {
     "ac": "before food",
+    "bf": "before food",
     "pc": "after food",
+    "af": "after food",
 }
 
 STOP_TOKENS = set(FREQUENCY_MAP) | set(MEAL_MAP) | {
@@ -78,10 +91,18 @@ STOP_TOKENS = set(FREQUENCY_MAP) | set(MEAL_MAP) | {
     "for",
     "days",
     "day",
+    "wk",
+    "wks",
     "week",
     "weeks",
+    "month",
+    "months",
+    "alt",
     "morning",
     "night",
+    "empty",
+    "stomach",
+    "with",
 }
 
 GENERIC_NAME_TOKENS = set(FORM_MAP) | {
@@ -131,8 +152,9 @@ _DOSING_CONTINUATION_EXTRA = {
 def _preprocess_ocr_segment(segment: str) -> str:
     text = str(segment or "").strip()
     text = re.sub(r"^\s*(?:\d{1,2}[.)]\s+|[-*•]+\s+)", "", text)
-    # Split glued form prefixes (e.g. TabMetformin -> Tab Metformin) and glued strengths (Metformin500mg -> Metformin 500mg).
+    # Split glued form prefixes (e.g. TabMetformin -> Tab Metformin) and glued strengths (Metformin500mg -> Metformin 500 mg).
     text = re.sub(rf"(?i)^({FORM_PATTERN})(?=[A-Z][a-z]|[a-z]{{3,}})", r"\1 ", text)
+    text = re.sub(r"(?<=[A-Za-z])(\d+(?:\.\d+)?)(mg|ml|mcg|g)\b", r" \1 \2", text, flags=re.IGNORECASE)
     text = re.sub(r"(?<=[A-Za-z])(?=\d+(?:\.\d+)?\s*(?:mg|ml|mcg|g|iu|me)\b)", " ", text, flags=re.IGNORECASE)
 
     # Fix OCR O/o and I/l confusions inside strength tokens (e.g. 65O mg -> 650 mg, 5OO mg -> 500 mg).
@@ -145,12 +167,12 @@ def _preprocess_ocr_segment(segment: str) -> str:
 
     text = re.sub(r"\b([0-9OoIl]{1,4})\s*(mg|ml|mcg|g|me)\b", _fix_strength_digits, text, flags=re.IGNORECASE)
 
-    # Fix OCR confusions inside 0-1-0 timing patterns (e.g. l-0-1 -> 1-0-1).
+    # Fix OCR confusions inside 0-1-0 timing patterns (e.g. l-0-1 -> 1-0-1, 1–0–1 -> 1-0-1).
     def _fix_timing(match: re.Match[str]) -> str:
         table = str.maketrans("OoIl", "0011")
         return f"{match.group(1).translate(table)}-{match.group(2).translate(table)}-{match.group(3).translate(table)}"
 
-    text = re.sub(r"\b([01OoIl])-([01OoIl])-([01OoIl])\b", _fix_timing, text)
+    text = re.sub(r"\b([01OoIl])\s*[-–—]\s*([01OoIl])\s*[-–—]\s*([01OoIl])\b", _fix_timing, text)
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -165,8 +187,13 @@ def _is_dosing_continuation(segment: str) -> bool:
         norm = normalize_text(token)
         if not norm:
             continue
-        if norm in allowed or re.fullmatch(r"\d+(?:d|w|day|days|week|weeks)?", norm) or re.fullmatch(r"[01]-[01]-[01]", token):
-            if norm in STOP_TOKENS or re.fullmatch(r"[01]-[01]-[01]", token):
+        if (
+            norm in allowed
+            or re.fullmatch(r"\d+(?:d|w|wk|wks|day|days|week|weeks|month|months)?", norm)
+            or re.fullmatch(r"\d{1,2}/7", token)
+            or _extract_numeric_slots(token) is not None
+        ):
+            if norm in STOP_TOKENS or re.fullmatch(r"\d{1,2}/7", token) or _extract_numeric_slots(token) is not None:
                 has_dosing_signal = True
             continue
         return False
@@ -220,15 +247,19 @@ def extract_candidate_name(segment: str) -> str:
     cleaned_segment = _preprocess_ocr_segment(segment)
     tokens: list[str] = []
     for token in re.split(r"\s+", cleaned_segment):
+        if _extract_numeric_slots(token) is not None:
+            break
         normalized = normalize_text(token)
         if not normalized:
             continue
         if normalized in FORM_MAP or normalized in STOP_TOKENS or normalized in {"mg", "ml", "mcg", "g", "me", "iu"}:
-            if tokens and normalized in {"mg", "ml", "mcg", "g", "me", "iu"}:
+            if tokens and (normalized in STOP_TOKENS or normalized in {"mg", "ml", "mcg", "g", "me", "iu"}):
                 break
             continue
         if re.fullmatch(r"\d+/\d+", token.strip()):
             num_a, num_b = token.strip().split("/", 1)
+            if int(num_b) == 7:
+                break
             if tokens and (int(num_a) >= 10 or int(num_b) >= 10):
                 tokens.append(token)
                 if len(tokens) == 3:
@@ -237,7 +268,7 @@ def extract_candidate_name(segment: str) -> str:
             if tokens:
                 break
             continue
-        if re.fullmatch(r"\d+(?:mg|ml|mcg|g|me|d|w|day|days|week|weeks)?", normalized):
+        if re.fullmatch(r"\d+(?:mg|ml|mcg|g|me|d|w|wk|wks|day|days|week|weeks|month|months)?", normalized):
             break
         if re.fullmatch(r"[01]-[01]-[01]", normalized):
             break
@@ -248,7 +279,13 @@ def extract_candidate_name(segment: str) -> str:
 
 
 def build_match_candidates(value: str) -> list[str]:
-    normalized = normalize_text(_preprocess_ocr_segment(value))
+    stripped = re.sub(
+        r"(?:\d+/\d+|\d+(?:\.\d+)?|[0-9OoIl])\s*[-–—]\s*(?:\d+/\d+|\d+(?:\.\d+)?|[0-9OoIl])\s*[-–—]\s*(?:\d+/\d+|\d+(?:\.\d+)?|[0-9OoIl])(?:\s*[-–—]\s*(?:\d+/\d+|\d+(?:\.\d+)?|[0-9OoIl]))?",
+        " ",
+        _preprocess_ocr_segment(value),
+    )
+    stripped = re.sub(r"(?<!\d)[0-9OoIl]\.[0-9OoIl]\.[0-9OoIl](?:\.[0-9OoIl])?(?!\d)", " ", stripped)
+    normalized = normalize_text(stripped)
     if not normalized:
         return []
 
@@ -258,7 +295,7 @@ def build_match_candidates(value: str) -> list[str]:
         if token not in FORM_MAP
         and token not in STOP_TOKENS
         and token not in {"mg", "ml", "mcg", "g", "me", "iu"}
-        and not re.fullmatch(r"\d+(?:mg|ml|mcg|g|me|d|w|day|days|week|weeks)?", token)
+        and not re.fullmatch(r"\d+(?:mg|ml|mcg|g|me|d|w|wk|wks|day|days|week|weeks|month|months)?", token)
         and not re.fullmatch(r"[01]-[01]-[01]", token)
     ]
     if not tokens:
@@ -660,62 +697,91 @@ def extract_form(segment: str) -> str:
     match = re.search(rf"\b({FORM_PATTERN})\b", segment, flags=re.IGNORECASE)
     if not match:
         return "Medication"
-    return FORM_MAP.get(match.group(1).lower(), "Medication").title()
+    key = re.sub(r"\s+", " ", match.group(1).lower()).strip()
+    return FORM_MAP.get(key, "Medication").title()
 
 
 def extract_dosage(segment: str, form: str) -> str:
     cleaned = _preprocess_ocr_segment(segment)
+    ratio_match = re.search(r"\b(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)\s*(mg|ml|mcg|g|me)\b", cleaned, flags=re.IGNORECASE)
+    if ratio_match:
+        unit = re.sub(r"(?i)me$", "mg", ratio_match.group(3))
+        return f"{ratio_match.group(1)} {unit}"
+
     match = re.search(r"\b\d+(?:\.\d+)?\s?(?:mg|ml|mcg|g|me)\b", cleaned, flags=re.IGNORECASE)
     if match:
         value = match.group(0).replace("  ", " ")
         return re.sub(r"(?i)me$", "mg", value)
 
-    # Avoid misreading duration numbers ("30 days") or list numbers as bare mg strengths.
-    without_durations = re.sub(r"\b\d+\s*(?:d|day|days|w|week|weeks)\b", " ", cleaned, flags=re.IGNORECASE)
+    # Avoid misreading slot patterns, hourly codes, or duration numbers ("30 days", "10/7") as bare mg strengths.
+    without_slots = re.sub(
+        r"(?:\d+/\d+|\d+(?:\.\d+)?|[0-9OoIl])\s*[-–—]\s*(?:\d+/\d+|\d+(?:\.\d+)?|[0-9OoIl])\s*[-–—]\s*(?:\d+/\d+|\d+(?:\.\d+)?|[0-9OoIl])(?:\s*[-–—]\s*(?:\d+/\d+|\d+(?:\.\d+)?|[0-9OoIl]))?",
+        " ",
+        cleaned,
+    )
+    without_slots = re.sub(r"(?<!\d)[0-9OoIl]\.[0-9OoIl]\.[0-9OoIl](?:\.[0-9OoIl])?(?!\d)", " ", without_slots)
+    without_slots = re.sub(r"\bq(?:6|8|12)h\b", " ", without_slots, flags=re.IGNORECASE)
+    without_durations = re.sub(
+        r"\b\d+\s*/\s*7\b|\b\d+\s*(?:d|day|days|w|wk|wks|week|weeks|m|mo|mos|month|months)\b",
+        " ",
+        without_slots,
+        flags=re.IGNORECASE,
+    )
     bare_strength = re.search(r"\b(\d{1,4})\b", without_durations)
     if bare_strength and form.lower() in {"tablet", "capsule"}:
-        if not re.search(r"\b\d+/\d+\b", cleaned) or int(bare_strength.group(1)) >= 10:
+        if not re.search(r"\b\d+/\d+\b", without_durations) or int(bare_strength.group(1)) >= 10:
             return f"{bare_strength.group(1)} mg"
     return "N/A"
 
 
 def extract_duration(segment: str) -> str:
-    match = re.search(r"(?:x|for)?\s*(\d+)\s*(d|day|days|w|week|weeks)\b", segment, flags=re.IGNORECASE)
+    slash_seven = re.search(r"(?:(?:\bx|\bfor)\s*)?\b(\d{1,2})\s*/\s*7\b(?!\s*/\s*\d)", segment, flags=re.IGNORECASE)
+    if slash_seven:
+        amount = int(slash_seven.group(1))
+        return f"{amount} day" if amount == 1 else f"{amount} days"
+    match = re.search(
+        r"(?:x|for)?\s*(\d+)\s*(d|day|days|w|wk|wks|week|weeks|mo|mos|month|months)\b",
+        segment,
+        flags=re.IGNORECASE,
+    )
     if not match:
         return "N/A"
     amount = match.group(1)
     unit = match.group(2).lower()
     if unit in {"d", "day", "days"}:
         return f"{amount} days"
+    if unit in {"mo", "mos", "month", "months"}:
+        return f"{amount} month" if amount == "1" else f"{amount} months"
     return f"{amount} weeks"
 
 
 def extract_frequency(segment: str) -> str:
     lower_segment = _preprocess_ocr_segment(segment).lower()
 
+    def _meal_suffix(text: str) -> str:
+        if re.search(r"\bafter\s+(food|meal|meals|eating)\b|\bwith\s+(food|meal|meals)\b|\b(?:pc|af)\b", text):
+            return " after food"
+        if re.search(r"\bbefore\s+(food|meal|meals|eating)\b|\bempty\s+stomach\b|\b(?:ac|bf)\b", text):
+            return " before food"
+        return ""
+
     # Natural language patterns (check before shorthand map to catch "thrice a day" etc.)
     natural_patterns = [
         (r"\bonce\s+a?\s*day\b|\bdaily\b|\bod\b", "once daily"),
-        (r"\btwice\s+a?\s*day\b|\bbd\b|\bbid\b|\btwo\s+times\b", "twice daily"),
-        (r"\bthrice\s+a?\s*day\b|\btds\b|\btid\b|\bthree\s+times\b", "three times daily"),
-        (r"\bfour\s+times\b|\bqid\b", "four times daily"),
-        (r"\bat\s+bedtime\b|\bbedtime\b|\bnight\b|\bhs\b", "at bedtime"),
+        (r"\btwice\s+a?\s*day\b|\bbd\b|\bbid\b|\bq12h\b|\btwo\s+times\b", "twice daily"),
+        (r"\bthrice\s+a?\s*day\b|\btds\b|\btid\b|\bq8h\b|\bthree\s+times\b", "three times daily"),
+        (r"\bfour\s+times\b|\bqid\b|\bq6h\b", "four times daily"),
+        (r"\bat\s+bedtime\b|\bbedtime\b|\bnight\b|\bq?hs\b", "at bedtime"),
         (r"\bsos\b|\bas\s+needed\b|\bwhen\s+needed\b|\bprn\b", "as needed"),
         (r"\bimmediately\b|\bstat\b", "immediately"),
+        (r"\bqod\b|\balt(?:ernate)?\s+days?\b|\bevery\s+other\s+day\b", "alternate days"),
         (r"\bmorning\s+(and\s+)?night\b|\bmorning\s+(and\s+)?evening\b", "twice daily"),
         (r"\bmorning\b", "once daily in the morning"),
     ]
 
     for pattern, result in natural_patterns:
         if re.search(pattern, lower_segment):
-            # Combine with meal timing if present
-            meal_suffix = ""
-            if re.search(r"\bafter\s+(food|meal|meals|eating)\b|\bpc\b", lower_segment):
-                meal_suffix = " after food"
-            elif re.search(r"\bbefore\s+(food|meal|meals|eating)\b|\bac\b", lower_segment):
-                meal_suffix = " before food"
-            freq = result + meal_suffix
-            return freq
+            return result + _meal_suffix(lower_segment)
 
     for shorthand, expanded in FREQUENCY_MAP.items():
         if re.search(rf"\b{re.escape(shorthand)}\b", lower_segment):
@@ -726,24 +792,29 @@ def extract_frequency(segment: str) -> str:
                     break
             return f"{expanded}{meal_suffix}".strip()
 
-    timing_match = re.search(r"\b([01]-[01]-[01])\b", lower_segment)
-    if timing_match:
-        pattern = timing_match.group(1)
-        timing_map = {
-            "1-0-0": "once daily in the morning",
-            "0-1-0": "once daily in the afternoon",
-            "0-0-1": "once daily at night",
-            "1-0-1": "twice daily",
-            "1-1-0": "twice daily",
-            "0-1-1": "twice daily",
-            "1-1-1": "three times daily",
-        }
-        base_timing = timing_map.get(pattern, "Refer to prescription")
+    slots = _extract_numeric_slots(lower_segment)
+    if slots is not None:
+        m, a, e, n = slots
+        active_slots = sum(1 for v in (m, a, e, n) if v > 0)
+        if active_slots == 1:
+            if m > 0:
+                base_timing = "once daily in the morning"
+            elif a > 0:
+                base_timing = "once daily in the afternoon"
+            elif e > 0:
+                base_timing = "once daily in the evening"
+            else:
+                base_timing = "once daily at night"
+        elif active_slots == 2:
+            base_timing = "twice daily"
+        elif active_slots == 3:
+            base_timing = "three times daily"
+        elif active_slots == 4:
+            base_timing = "four times daily"
+        else:
+            base_timing = "Refer to prescription"
         if base_timing != "Refer to prescription":
-            if re.search(r"\bafter\s+(food|meal|meals|eating)\b|\bpc\b", lower_segment):
-                return f"{base_timing} after food"
-            if re.search(r"\bbefore\s+(food|meal|meals|eating)\b|\bac\b", lower_segment):
-                return f"{base_timing} before food"
+            return base_timing + _meal_suffix(lower_segment)
         return base_timing
 
     return "Refer to prescription"
@@ -878,6 +949,9 @@ def normalize_medication_type(value: str, entry: MedicineEntry | None = None) ->
         "ointment": "Ointment",
         "drops": "Drops",
         "drop": "Drops",
+        "eye drops": "Eye Drops",
+        "inhaler": "Inhaler",
+        "rotacap": "Capsule",
         "medication": "Medication",
         "medicine": "Medication",
     }
@@ -904,30 +978,36 @@ def normalize_frequency_value(value: str) -> str:
 
     canonical_patterns = {
         r"once (a|per)? day|daily|every day|1x day": "once daily",
-        r"twice (a|per)? day|2x day|two times daily": "twice daily",
-        r"three times daily|thrice daily|3x day": "three times daily",
-        r"four times daily|4x day": "four times daily",
-        r"at bedtime|bedtime|hs": "at bedtime",
+        r"twice (a|per)? day|2x day|two times daily|q12h|bid": "twice daily",
+        r"three times daily|thrice daily|3x day|q8h": "three times daily",
+        r"four times daily|4x day|q6h": "four times daily",
+        r"at bedtime|bedtime|q?hs": "at bedtime",
         r"as needed|when needed|prn|sos": "as needed",
         r"immediately|stat": "immediately",
+        r"alternate days|alt days|qod": "alternate days",
     }
     for pattern, replacement in canonical_patterns.items():
         if re.fullmatch(pattern, normalized):
             return replacement
 
-    timing_match = re.fullmatch(r"([01]-[01]-[01])", normalized)
-    if timing_match:
-        pattern = timing_match.group(1)
-        timing_map = {
-            "1-0-0": "once daily in the morning",
-            "0-1-0": "once daily in the afternoon",
-            "0-0-1": "once daily at night",
-            "1-0-1": "twice daily",
-            "1-1-0": "twice daily",
-            "0-1-1": "twice daily",
-            "1-1-1": "three times daily",
-        }
-        return timing_map.get(pattern, "Refer to prescription")
+    slots = _extract_numeric_slots(text)
+    if slots is not None and re.fullmatch(r"[\d./\s\-–—oOil]+", text):
+        m, a, e, n = slots
+        active_slots = sum(1 for v in (m, a, e, n) if v > 0)
+        if active_slots == 1:
+            if m > 0:
+                return "once daily in the morning"
+            if a > 0:
+                return "once daily in the afternoon"
+            if e > 0:
+                return "once daily in the evening"
+            return "once daily at night"
+        if active_slots == 2:
+            return "twice daily"
+        if active_slots == 3:
+            return "three times daily"
+        if active_slots == 4:
+            return "four times daily"
 
     return text or "Refer to prescription"
 
@@ -938,7 +1018,12 @@ def normalize_duration_value(value: str) -> str:
     if not normalized or normalized in {"na", "n a", "none", "unknown"}:
         return "N/A"
 
-    match = re.search(r"(\d+)\s*(day|days|d|week|weeks|w)", normalized)
+    slash_seven = re.search(r"\b(\d{1,2})\s*/\s*7\b", text)
+    if slash_seven:
+        amount = slash_seven.group(1)
+        return f"{amount} day" if amount == "1" else f"{amount} days"
+
+    match = re.search(r"(\d+)\s*(day|days|d|week|weeks|wks|wk|w|month|months|mos|mo)", normalized)
     if not match:
         return text or "N/A"
 
@@ -946,6 +1031,8 @@ def normalize_duration_value(value: str) -> str:
     unit = match.group(2)
     if unit in {"day", "days", "d"}:
         return f"{amount} day" if amount == "1" else f"{amount} days"
+    if unit in {"month", "months", "mos", "mo"}:
+        return f"{amount} month" if amount == "1" else f"{amount} months"
     return f"{amount} week" if amount == "1" else f"{amount} weeks"
 
 
@@ -982,6 +1069,7 @@ def build_medication_record(
     match: MedicineMatch | None = None,
     include_optional: bool = True,
     raw_extracted_name: str = "",
+    raw_segment: str = "",
 ) -> dict[str, Any]:
     resolved_category = category.strip() or "General"
     if resolved_category.lower() == "general" and entry and entry.category:
@@ -1036,9 +1124,26 @@ def build_medication_record(
             top_neighbors = ", ".join(item["name"] for item in lasa_info["lasa_neighbors"][:2])
             review_reasons.append(f"Look-alike/sound-alike (LASA) risk: verify against {top_neighbors}.")
 
+    payload.update(dataset_payload(entry, match, include_optional=include_optional))
+    compiled_sig, dosing_flags = compile_sig(
+        frequency=payload["frequency"],
+        duration=payload["duration"],
+        raw_text=raw_segment,
+        dosage=payload["dosage"],
+        dosage_form=payload["type"],
+        medication_name=payload["name"],
+        composition=entry.composition if entry else str(payload.get("composition") or ""),
+        therapeutic_class=entry.therapeutic_class if entry else str(payload.get("therapeutic_class") or ""),
+        category=payload["category"],
+    )
+    payload["sig"] = compiled_sig
+    payload["dosing_flags"] = dosing_flags
+    for flag in dosing_flags:
+        if flag not in review_reasons:
+            review_reasons.append(flag)
+
     payload["requires_review"] = bool(review_reasons) or match_method != "exact"
     payload["review_reasons"] = review_reasons
-    payload.update(dataset_payload(entry, match, include_optional=include_optional))
     reject_conflicting_references(payload, entry)
     return payload
 
@@ -1355,7 +1460,8 @@ def fallback_extract(raw_text: str) -> dict[str, Any]:
         )
         entry = match.entry if match else None
         has_strength_or_timing = bool(
-            re.search(r"\b\d+(?:\.\d+)?\s?(?:mg|ml|mcg|g|me)\b|\b[01]-[01]-[01]\b", segment, flags=re.IGNORECASE)
+            re.search(r"\b\d+(?:\.\d+)?\s?(?:mg|ml|mcg|g|me)\b", segment, flags=re.IGNORECASE)
+            or _extract_numeric_slots(segment) is not None
         )
         # Do not turn a clinician/header/noise line into a medicine requirement.
         # Unknown medicine text must carry at least one prescription signal.
@@ -1390,6 +1496,7 @@ def fallback_extract(raw_text: str) -> dict[str, Any]:
             match=match,
             include_optional=False,
             raw_extracted_name=derived_name,
+            raw_segment=segment,
         )
         med_record["_entry_composition"] = entry.composition if entry else ""
         medications.append(med_record)
