@@ -19,7 +19,6 @@ from .config import settings
 from .inference import dataset_payload, hydrate_medication_references, reject_conflicting_references, structure_medications
 from .ocr import extract_ocr_result, get_ocr_state, ocr_analysis_id, validate_document
 from .reporting import build_pdf_report
-from .retrieval import get_vector_cache
 from .schemas import analysis_output_contract
 from .marketplace import pharmacy_can_access_analysis
 from .security import current_user, owner_id, public_user_context, require_edit_role, require_role, verify_csrf
@@ -315,30 +314,12 @@ async def analyze(
             if not update_analysis_record(analysis_id, owner, record):
                 raise RuntimeError("Could not persist OCR output")
         try:
-            with timed_stage(analysis_id, "cache_lookup"):
-                cache_hit = get_vector_cache().lookup(ocr_result.text, threshold=0.98)
+            with timed_stage(analysis_id, "structuring", settings.inference_provider):
+                parsed = await asyncio.to_thread(structure_medications, ocr_result.text)
+        except ValueError:
+            raise RuntimeError("Medication structuring rejected the input")
         except Exception:
-            cache_hit = None
-        if cache_hit is not None:
-            cached_payload, similarity = cache_hit
-            parsed = deepcopy(cached_payload)
-            pipeline = dict(parsed.get("pipeline") or {})
-            pipeline["cached_vector_match"] = True
-            pipeline["cached_vector_similarity"] = round(similarity, 4)
-            parsed["pipeline"] = pipeline
-        else:
-            try:
-                with timed_stage(analysis_id, "structuring", settings.inference_provider):
-                    parsed = await asyncio.to_thread(structure_medications, ocr_result.text)
-                if not parsed.get("pipeline", {}).get("degraded", False):
-                    try:
-                        get_vector_cache().store(ocr_result.text, parsed)
-                    except Exception:
-                        logger.warning("analysis_id=%s stage=cache_store status=error error_code=CACHE_FAILED", analysis_id)
-            except ValueError:
-                raise RuntimeError("Medication structuring rejected the input")
-            except Exception:
-                raise RuntimeError("Medication structuring failed")
+            raise RuntimeError("Medication structuring failed")
         medications = parsed.get("medications", [])
         if not isinstance(medications, list) or not medications:
             raise RuntimeError("The extraction pipeline returned no medicines.")

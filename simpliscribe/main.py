@@ -17,10 +17,9 @@ from starlette.middleware.sessions import SessionMiddleware
 from .config import settings
 from .metrics import generate_prometheus_metrics, get_metrics_snapshot, record_http_request
 from .inference import load_persistent_lexicon_index
-from .retrieval import get_retriever, get_vector_cache
 from .marketplace import MarketplaceConflict, accept_order, cancel_order, confirmed_prescription, create_order, deactivate_inventory_item, decline_order, list_orders_for, matching_pharmacies, order_detail, pharmacy_inventory, pharmacy_transition, quote_order, save_inventory_item, valid_pin
-from .schemas import CacheStatsResponse, HealthResponse, InventoryRequest, LiveResponse, OrderRequest, PatientReviewRequest, QuoteRequest, SimilarPrescriptionsResponse, TransitionRequest
-from .security import authenticate, authenticate_oidc_callback, current_user, csrf_token, hash_password, oidc_authorization_url, owner_id, require_edit_role, require_role, verify_csrf
+from .schemas import HealthResponse, InventoryRequest, LiveResponse, OrderRequest, PatientReviewRequest, QuoteRequest, TransitionRequest
+from .security import authenticate, authenticate_oidc_callback, current_user, csrf_token, hash_password, oidc_authorization_url, owner_id, require_role, verify_csrf
 from .storage import append_audit_event, create_user, ensure_schema, get_analysis_record, get_pharmacy_by_user, get_user, get_user_by_email, load_audit_events, load_history, list_pharmacies, ping_database, purge_expired_marketplace, seed_test_pharmacies, set_pharmacy_approval
 from .ocr import get_ocr_state, warm_ocr_reader
 from .web import analyze, download_report, export_audit_csv, history_payload, patient_review_analysis, prescription_source, render_dashboard, render_details, render_history, retry_processing, review_analysis, save_patient_draft, start_analysis
@@ -646,25 +645,6 @@ async def admin_pharmacies_page(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(request, "admin_pharmacies.html", {"pharmacies": list_pharmacies(),
                                                                             "app_name": settings.app_name, "user": user,
                                                                             "csrf_token": csrf_token(request), "current": "admin"})
-
-
-@app.get("/api/retrieval/similar", response_model=SimilarPrescriptionsResponse)
-async def similar_prescriptions(q: str = "", limit: int = 5, min_similarity: float = 0.2) -> dict:
-    retriever = get_retriever()
-    results = retriever.query_similar(q, top_k=limit, min_similarity=min_similarity)
-    return {"query": q, "count": len(results), "results": results}
-
-
-@app.get("/api/cache/stats", response_model=CacheStatsResponse)
-async def cache_stats() -> dict:
-    return get_vector_cache().stats()
-
-
-@app.post("/api/cache/clear")
-async def cache_clear(request: Request) -> dict:
-    require_edit_role(request)
-    get_vector_cache().clear()
-    return {"status": "cleared"}
 
 
 @app.get("/api/metrics")

@@ -7,7 +7,6 @@ from typing import Any
 START_TIME = time.time()
 _request_counts: dict[str, int] = defaultdict(int)
 _analysis_counts: dict[str, int] = defaultdict(int)
-_cache_counts: dict[str, int] = defaultdict(int)
 
 
 def record_http_request(method: str, status_code: int) -> None:
@@ -19,18 +18,12 @@ def record_analysis_event(status: str) -> None:
     _analysis_counts[status] += 1
 
 
-def record_cache_lookup(hit: bool) -> None:
-    key = "hit" if hit else "miss"
-    _cache_counts[key] += 1
-
-
 def get_metrics_snapshot() -> dict[str, Any]:
     uptime = time.time() - START_TIME
     return {
         "uptime_seconds": round(uptime, 2),
         "http_requests": dict(_request_counts),
         "analyses": dict(_analysis_counts),
-        "vector_cache": dict(_cache_counts),
     }
 
 
@@ -57,13 +50,5 @@ def generate_prometheus_metrics() -> str:
     ])
     for status, count in sorted(_analysis_counts.items()):
         lines.append(f'simpliscribe_analyses_total{{status="{status}"}} {count}')
-
-    lines.extend([
-        "",
-        "# HELP simpliscribe_vector_cache_lookups_total Total semantic vector cache queries.",
-        "# TYPE simpliscribe_vector_cache_lookups_total counter",
-    ])
-    for result, count in sorted(_cache_counts.items()):
-        lines.append(f'simpliscribe_vector_cache_lookups_total{{result="{result}"}} {count}')
 
     return "\n".join(lines) + "\n"

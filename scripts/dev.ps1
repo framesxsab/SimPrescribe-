@@ -31,7 +31,7 @@ switch ($Task) {
         & $VenvPython -m simpliscribe.benchmark --cases data/golden_cases.v1.json
     }
     "build-index" {
-        & $VenvPython scripts/build_embeddings.py --benchmark
+        & $VenvPython -m simpliscribe.build_lexicon_index
     }
     "run" {
         & $VenvUvicorn app:app --host 127.0.0.1 --port 8000 --reload

@@ -5,14 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "simpliscribe"
 version = "0.2.0rc1"
-description = "Open-source medical prescription review aid, OCR structuring pipeline, and fast vector retrieval engine."
+description = "Open-source medical prescription review aid and OCR structuring pipeline."
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 license = { text = "MIT" }
 authors = [
     { name = "SimpliScribe Contributors" }
 ]
-keywords = ["prescription", "medical-ocr", "healthtech", "fastapi", "vector-search", "embeddings"]
+keywords = ["prescription", "medical-ocr", "healthtech", "fastapi"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Healthcare Industry",
@@ -42,7 +42,6 @@ local-model = [
 [project.scripts]
 simpliscribe = "app:main"
 simpliscribe-benchmark = "simpliscribe.benchmark:main"
-simpliscribe-index = "scripts.build_embeddings:main"
 
 [tool.setuptools.dynamic]
 dependencies = { file = ["requirements.txt"] }

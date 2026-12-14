@@ -30,31 +30,6 @@ class HealthResponse(BaseModel):
     ocr_error_code: str | None = Field(default=None, description="Safe OCR readiness error code, if failed.")
 
 
-class SimilarPrescriptionItem(BaseModel):
-    id: str = Field(description="Unique identifier of matching prescription.")
-    similarity: float = Field(description="Cosine similarity score (0.0 to 1.0).")
-    raw_text: str = Field(description="Original or synthesized prescription text.")
-    medicines: list[dict[str, Any]] = Field(default_factory=list, description="Extracted medications list.")
-    source: str = Field(default="", description="Provenance dataset source.")
-    tags: list[str] = Field(default_factory=list, description="Diagnostic tags.")
-
-
-class SimilarPrescriptionsResponse(BaseModel):
-    query: str = Field(description="Query string searched.")
-    count: int = Field(description="Number of matching results returned.")
-    results: list[SimilarPrescriptionItem] = Field(description="Top-k matching prescription records.")
-
-
-class CacheStatsResponse(BaseModel):
-    in_memory_entries: int = Field(description="Active vector index items in memory.")
-    exact_cache_size: int = Field(description="Exact hash lookup cache items.")
-    session_hits: int = Field(description="Total cache hits during current server session.")
-    session_misses: int = Field(description="Total cache misses during current server session.")
-    hit_ratio: float = Field(description="Cache hit ratio (0.0 to 1.0).")
-    total_db_entries: int | None = Field(default=0, description="Total cached records in persistent DB.")
-    total_db_hits: int | None = Field(default=0, description="Historical cumulative DB cache hits.")
-
-
 class ReviewRequest(BaseModel):
     status: str = Field(description="Review decision ('confirmed', 'corrected', 'rejected').")
     medications: list[dict[str, Any]] | None = Field(default=None, description="Optional medication field corrections.")
