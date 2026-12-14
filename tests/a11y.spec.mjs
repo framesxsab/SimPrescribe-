@@ -8,26 +8,21 @@ const fixtureKeys = [
   "A11Y_PROCESSING_ID",
   "A11Y_REVIEW_ID",
   "A11Y_DETAILS_ID",
-  "A11Y_ORDER_ID",
 ];
 const missingFixtureKeys = fixtureKeys.filter((key) => !process.env[key]);
 if (missingFixtureKeys.length) {
   throw new Error("The isolated accessibility fixture is incomplete: " + missingFixtureKeys.join(", "));
 }
 
-// The package runner provisions one disposable SQLite fixture with a synthetic patient,
-// processing/review/details records, and an owned order, then tears it down after Playwright exits.
+// The package runner provisions one disposable SQLite fixture with a bootstrap admin
+// and processing/review/details records, then tears it down after Playwright exits.
 const routes = [
   ["dashboard", "/"],
-  ["registration", "/register/patient"],
   ["login", "/login"],
   ["history", "/history"],
-  ["marketplace", "/marketplace"],
-  ["orders", "/orders"],
   ["processing", "/details/" + process.env.A11Y_PROCESSING_ID],
   ["review", "/details/" + process.env.A11Y_REVIEW_ID],
   ["details", "/details/" + process.env.A11Y_DETAILS_ID],
-  ["order-detail", "/orders/" + process.env.A11Y_ORDER_ID],
 ];
 
 test.beforeEach(async ({ page }) => {

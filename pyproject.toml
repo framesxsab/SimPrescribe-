@@ -31,9 +31,6 @@ dev = [
     "pytest-cov==7.0.0",
     "ruff==0.12.12",
 ]
-postgres = [
-    "psycopg[binary]>=3.1.0",
-]
 
 [project.scripts]
 simpliscribe = "app:main"
@@ -43,23 +40,13 @@ simpliscribe-benchmark = "simpliscribe.benchmark:main"
 dependencies = { file = ["requirements.txt"] }
 
 [tool.setuptools]
-include-package-data = true
 py-modules = ["app"]
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["simpliscribe*", "scripts*"]
+include = ["simpliscribe*"]
 namespaces = true
-
-[tool.setuptools.data-files]
-"." = [".env.example", "LICENSE", "THIRD_PARTY_NOTICES.md", "alembic.ini"]
-"templates" = ["templates/*.html"]
-"templates/partials" = ["templates/partials/*.html"]
-"static" = ["static/*.css", "static/*.js", "static/*.svg"]
-"alembic" = ["alembic/env.py", "alembic/script.py.mako"]
-"alembic/versions" = ["alembic/versions/*.py"]
-"data" = ["data/benchmark_cases.sample.json", "data/golden_cases.v1.json", "data/A_Z_medicines_dataset_of_India.csv", "data/medicine_database.csv"]
 
 [tool.ruff]
 target-version = "py311"
@@ -81,3 +68,5 @@ skip_empty = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["ops: needs postgres/ops tooling (pg_dump, psql, shell runbooks)"]
+addopts = "-m 'not ops'"
