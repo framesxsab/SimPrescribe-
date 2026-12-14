@@ -8,29 +8,59 @@ from time import perf_counter, sleep
 from types import SimpleNamespace
 
 import fitz
+import numpy as np
 import pytest
 from PIL import Image
 
 from simpliscribe import ocr
-from simpliscribe.ocr import _collect_paddle_lines, _paddle_runtime_environment, extract_ocr_result, extract_pdf_pages, validate_document
+from simpliscribe.ocr import (
+    OCR_ENGINE_NAME,
+    _collect_rapidocr_lines,
+    _rapidocr_model_dir,
+    extract_ocr_result,
+    extract_pdf_pages,
+    validate_document,
+)
 
 
-def test_collect_paddle_lines_supports_v2_results():
-    results = [[[[[0, 0]], ("Paracetamol 650 mg", 0.93)]]]
-    lines = _collect_paddle_lines(results)
-    assert [(line.text, line.confidence) for line in lines] == [("Paracetamol 650 mg", 0.93)]
+def test_collect_rapidocr_lines_extracts_normalized_geometry():
+    result = SimpleNamespace(
+        txts=("Paracetamol 650 mg", "1-0-1 x 5 days", "   "),
+        scores=(0.93, 0.87, 0.50),
+        boxes=np.array(
+            [
+                [[100, 100], [500, 100], [500, 140], [100, 140]],
+                [[100, 160], [300, 160], [300, 195], [100, 195]],
+                [[100, 220], [200, 220], [200, 240], [100, 240]],
+            ],
+            dtype=np.float32,
+        ),
+    )
+    lines = _collect_rapidocr_lines(result, image_width=1000, image_height=500, page_index=1)
+    assert [(line.text, round(line.confidence, 2), line.page_index) for line in lines] == [
+        ("Paracetamol 650 mg", 0.93, 1),
+        ("1-0-1 x 5 days", 0.87, 1),
+    ]
+    assert lines[0].bbox == (0.1, 0.2, 0.5, 0.28)
+    assert lines[1].bbox == (0.1, 0.32, 0.3, 0.39)
+    assert len(lines[0].polygon) == 4
+
+
+def test_collect_rapidocr_lines_handles_empty_output():
+    assert _collect_rapidocr_lines(None) == []
+    assert _collect_rapidocr_lines(SimpleNamespace(txts=None, scores=None, boxes=None)) == []
 
 
 def test_ocr_reader_initializes_once_under_concurrent_first_access(monkeypatch):
     calls = 0
 
-    class FakePaddleOCR:
+    class FakeRapidOCR:
         def __init__(self, **_kwargs):
             nonlocal calls
             calls += 1
 
     monkeypatch.setattr(ocr, "_ocr_reader", None)
-    monkeypatch.setitem(sys.modules, "paddleocr", SimpleNamespace(PaddleOCR=FakePaddleOCR))
+    monkeypatch.setitem(sys.modules, "rapidocr", SimpleNamespace(RapidOCR=FakeRapidOCR))
 
     with ThreadPoolExecutor(max_workers=4) as executor:
         readers = list(executor.map(lambda _item: ocr.get_ocr_reader(), range(4)))
@@ -64,17 +94,17 @@ def test_ocr_state_read_does_not_wait_for_reader_construction():
 def test_ocr_warmup_failure_can_recover_without_restart(monkeypatch):
     calls = 0
 
-    class FlakyPaddleOCR:
+    class FlakyRapidOCR:
         def __init__(self, **_kwargs):
             nonlocal calls
             calls += 1
-            if calls < 5:
+            if calls < 2:
                 raise ValueError("synthetic model failure")
 
     monkeypatch.setattr(ocr, "_ocr_reader", None)
     monkeypatch.setattr(ocr, "_ocr_state", "not_started")
     monkeypatch.setattr(ocr, "_ocr_error_code", None)
-    monkeypatch.setitem(sys.modules, "paddleocr", SimpleNamespace(PaddleOCR=FlakyPaddleOCR))
+    monkeypatch.setitem(sys.modules, "rapidocr", SimpleNamespace(RapidOCR=FlakyRapidOCR))
 
     assert ocr.warm_ocr_reader() is False
     assert ocr.get_ocr_state()["state"] == "failed"
@@ -82,56 +112,39 @@ def test_ocr_warmup_failure_can_recover_without_restart(monkeypatch):
     assert ocr.get_ocr_state()["ready"] is True
 
 
-def test_collect_paddle_lines_supports_v3_results():
-    lines = _collect_paddle_lines([{"rec_texts": ["Paracetamol", "OD"], "rec_scores": [0.98, 0.72]}])
-    assert [line.text for line in lines] == ["Paracetamol", "OD"]
-    assert [line.confidence for line in lines] == [0.98, 0.72]
-
-
-def test_paddle_runtime_environment_uses_configured_cache_and_restores_process(monkeypatch, tmp_path):
-    import os
-
-    from types import SimpleNamespace
-
+def test_rapidocr_model_dir_uses_configured_ocr_cache_dir(monkeypatch, tmp_path):
     cache = tmp_path / "ocr-cache"
-    monkeypatch.setattr("simpliscribe.ocr.settings", SimpleNamespace(
-        ocr_cache_dir=cache, paddle_home=cache / "paddle", paddlex_cache_home=cache / "paddlex"
-    ))
-    monkeypatch.setenv("USERPROFILE", "original-profile")
-    monkeypatch.delenv("PADDLE_HOME", raising=False)
-    monkeypatch.delenv("PADDLE_PDX_CACHE_HOME", raising=False)
-    with _paddle_runtime_environment():
-        assert os.environ["USERPROFILE"] == str(cache)
-        assert os.environ["HOME"] == str(cache)
-        assert os.environ["PADDLE_HOME"] == str(cache / "paddle")
-        assert os.environ["PADDLE_PDX_CACHE_HOME"] == str(cache / "paddlex")
-        assert cache.is_dir()
-    assert os.environ["USERPROFILE"] == "original-profile"
-    assert "PADDLE_HOME" not in os.environ
-    assert "PADDLE_PDX_CACHE_HOME" not in os.environ
+    captured: dict[str, object] = {}
+
+    class FakeRapidOCR:
+        def __init__(self, params=None):
+            captured["params"] = params
+
+    monkeypatch.setattr(ocr, "_ocr_reader", None)
+    monkeypatch.setattr(
+        "simpliscribe.ocr.settings",
+        SimpleNamespace(ocr_cache_dir=cache, ocr_preprocess_enabled=True, ocr_language="en", ocr_use_gpu=False),
+    )
+    monkeypatch.setitem(sys.modules, "rapidocr", SimpleNamespace(RapidOCR=FakeRapidOCR))
+
+    model_dir = _rapidocr_model_dir()
+    assert model_dir == cache / "rapidocr"
+    assert model_dir.is_dir()
+
+    ocr.get_ocr_reader()
+    assert captured["params"]["Global.model_root_dir"] == str(cache / "rapidocr")
+    assert captured["params"]["Global.use_cls"] is False
 
 
 def test_settings_resolves_relative_ocr_paths_from_project_root(tmp_path):
     from simpliscribe.config import BASE_DIR, Settings
 
-    relative = Settings(
-        ocr_cache_dir=Path("tmp/relative-ocr-cache"),
-        paddle_home=Path("tmp/relative-ocr-cache/paddle"),
-        paddlex_cache_home=Path("tmp/relative-ocr-cache/paddlex"),
-    )
+    relative = Settings(ocr_cache_dir=Path("tmp/relative-ocr-cache"))
     assert relative.ocr_cache_dir == (BASE_DIR / "tmp/relative-ocr-cache").resolve()
-    assert relative.paddle_home == (BASE_DIR / "tmp/relative-ocr-cache/paddle").resolve()
-    assert relative.paddlex_cache_home == (BASE_DIR / "tmp/relative-ocr-cache/paddlex").resolve()
 
     absolute_cache = tmp_path / "absolute-ocr-cache"
-    absolute = Settings(
-        ocr_cache_dir=absolute_cache,
-        paddle_home=absolute_cache / "paddle",
-        paddlex_cache_home=absolute_cache / "paddlex",
-    )
+    absolute = Settings(ocr_cache_dir=absolute_cache)
     assert absolute.ocr_cache_dir == absolute_cache
-    assert absolute.paddle_home == absolute_cache / "paddle"
-    assert absolute.paddlex_cache_home == absolute_cache / "paddlex"
 
 
 def test_clean_subprocess_resolves_relative_ocr_cache_from_project_root(tmp_path):
@@ -140,12 +153,10 @@ def test_clean_subprocess_resolves_relative_ocr_cache_from_project_root(tmp_path
     environment.update({
         "APP_ENV": "test",
         "OCR_CACHE_DIR": "tmp/subprocess-ocr-cache",
-        "PADDLE_HOME": "tmp/subprocess-ocr-cache/paddle",
-        "PADDLE_PDX_CACHE_HOME": "tmp/subprocess-ocr-cache/paddlex",
         "PYTHONPATH": str(root),
     })
     result = subprocess.run(
-        [sys.executable, "-c", "from simpliscribe.config import settings; print(settings.ocr_cache_dir); print(settings.paddle_home); print(settings.paddlex_cache_home)"],
+        [sys.executable, "-c", "from simpliscribe.config import settings; print(settings.ocr_cache_dir)"],
         cwd=tmp_path,
         env=environment,
         capture_output=True,
@@ -153,11 +164,7 @@ def test_clean_subprocess_resolves_relative_ocr_cache_from_project_root(tmp_path
         check=True,
     )
     paths = [Path(line.strip()) for line in result.stdout.splitlines() if line.strip()]
-    assert paths == [
-        (root / "tmp/subprocess-ocr-cache").resolve(),
-        (root / "tmp/subprocess-ocr-cache/paddle").resolve(),
-        (root / "tmp/subprocess-ocr-cache/paddlex").resolve(),
-    ]
+    assert paths == [(root / "tmp/subprocess-ocr-cache").resolve()]
 
 
 def test_settings_rejects_unwritable_ocr_cache_path(tmp_path):
@@ -167,15 +174,6 @@ def test_settings_rejects_unwritable_ocr_cache_path(tmp_path):
     cache_file.write_text("occupied", encoding="utf-8")
     with pytest.raises(RuntimeError, match="OCR_CACHE_DIR must be writable"):
         Settings(ocr_cache_dir=cache_file).validate_runtime()
-
-
-def test_settings_rejects_unwritable_paddle_override(tmp_path):
-    from simpliscribe.config import Settings
-
-    cache_file = tmp_path / "not-a-paddle-directory"
-    cache_file.write_text("occupied", encoding="utf-8")
-    with pytest.raises(RuntimeError, match="PADDLE_HOME must be writable"):
-        Settings(paddle_home=cache_file).validate_runtime()
 
 
 def test_validate_document_rejects_spoofed_image(tmp_path):
@@ -287,7 +285,7 @@ def test_extract_ocr_result_serializes_shared_reader_calls(monkeypatch, tmp_path
     state_lock = Lock()
 
     class Reader:
-        def ocr(self, *_args, **_kwargs):
+        def __call__(self, *_args, **_kwargs):
             nonlocal active_calls, max_active_calls
             with state_lock:
                 active_calls += 1
@@ -295,7 +293,7 @@ def test_extract_ocr_result_serializes_shared_reader_calls(monkeypatch, tmp_path
             sleep(0.05)
             with state_lock:
                 active_calls -= 1
-            return [{"rec_texts": ["Paracetamol"], "rec_scores": [0.99]}]
+            return SimpleNamespace(txts=("Paracetamol",), scores=(0.99,), boxes=None)
 
     monkeypatch.setattr("simpliscribe.ocr.get_ocr_reader", lambda: Reader())
     monkeypatch.setattr("simpliscribe.ocr.settings", SimpleNamespace(min_ocr_confidence=0.8))
@@ -311,8 +309,8 @@ def test_extract_ocr_result_marks_low_confidence(monkeypatch, tmp_path):
     Image.new("RGB", (2, 2), "white").save(path)
 
     class Reader:
-        def ocr(self, *_args, **_kwargs):
-            return [{"rec_texts": ["Paracetamol 650 mg"], "rec_scores": [0.42]}]
+        def __call__(self, *_args, **_kwargs):
+            return SimpleNamespace(txts=("Paracetamol 650 mg",), scores=(0.42,), boxes=None)
 
     monkeypatch.setattr("simpliscribe.ocr.get_ocr_reader", lambda: Reader())
     monkeypatch.setattr("simpliscribe.ocr.settings", SimpleNamespace(min_ocr_confidence=0.8))
@@ -320,4 +318,5 @@ def test_extract_ocr_result_marks_low_confidence(monkeypatch, tmp_path):
     result = extract_ocr_result(path)
 
     assert result.confidence == 0.42
+    assert result.ocr_engine == OCR_ENGINE_NAME
     assert "OCR confidence is low" in result.warnings[0]

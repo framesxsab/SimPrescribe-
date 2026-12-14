@@ -129,21 +129,24 @@ def test_inverse_affine_maps_rotated_polygon_back_to_original_normalized():
     assert len(norm_poly) == 4
 
 
-def test_get_ocr_reader_disables_paddlex_doc_orientation_and_unwarping(monkeypatch):
+def test_get_ocr_reader_disables_rapidocr_cls_when_preprocess_enabled(monkeypatch, tmp_path):
     captured: dict[str, object] = {}
 
-    class FakePaddleOCR:
-        def __init__(self, **kwargs):
-            captured.update(kwargs)
+    class FakeRapidOCR:
+        def __init__(self, params=None):
+            captured.update(params or {})
 
     monkeypatch.setattr(ocr, "_ocr_reader", None)
-    monkeypatch.setitem(sys.modules, "paddleocr", SimpleNamespace(PaddleOCR=FakePaddleOCR))
+    monkeypatch.setattr(
+        "simpliscribe.ocr.settings",
+        SimpleNamespace(ocr_cache_dir=tmp_path, ocr_preprocess_enabled=True, ocr_language="en", ocr_use_gpu=False),
+    )
+    monkeypatch.setitem(sys.modules, "rapidocr", SimpleNamespace(RapidOCR=FakeRapidOCR))
 
     ocr.get_ocr_reader()
 
-    assert captured["use_doc_orientation_classify"] is False
-    assert captured["use_doc_unwarping"] is False
-    assert captured["enable_mkldnn"] is False
+    assert captured["Global.use_cls"] is False
+    assert captured["EngineConfig.onnxruntime.use_cuda"] is False
 
 
 def test_extract_ocr_result_rejects_unusable_image_without_loading_reader(monkeypatch, tmp_path):

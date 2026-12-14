@@ -82,6 +82,18 @@ body { font-family: Inter, sans-serif; }
   font-weight: 600;
   line-height: 1.35;
 }
+.details-layout-grid {
+  display: grid;
+  gap: 2rem;
+}
+@media (min-width: 1280px) {
+  .details-layout-grid {
+    grid-template-columns: 1fr 320px;
+  }
+  .details-layout-grid.details-layout-with-provenance {
+    grid-template-columns: minmax(360px, 430px) minmax(0, 1fr) 310px;
+  }
+}
 .provenance-panel {
   background: #ffffff;
   border: 1px solid #e2e8f0;

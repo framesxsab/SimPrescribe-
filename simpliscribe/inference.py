@@ -154,6 +154,18 @@ def _preprocess_ocr_segment(segment: str) -> str:
     text = re.sub(r"^\s*(?:\d{1,2}[.)]\s+|[-*•]+\s+)", "", text)
     # Split glued form prefixes (e.g. TabMetformin -> Tab Metformin) and glued strengths (Metformin500mg -> Metformin 500 mg).
     text = re.sub(rf"(?i)^({FORM_PATTERN})(?=[A-Z][a-z]|[a-z]{{3,}})", r"\1 ", text)
+    text = re.sub(
+        r"(\d+(?:\.\d+)?)\s*(mg|ml|mcg|g)\s*(OD|BD|BID|TID|TDS|QID|HS|SOS|STAT|PRN|AC|PC)\b",
+        r"\1 \2 \3",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(
+        r"\b(OD|BD|BID|TID|TDS|QID|HS|SOS|STAT|PRN|AC|PC)[x×](?=\s*\d)",
+        r"\1 x ",
+        text,
+        flags=re.IGNORECASE,
+    )
     text = re.sub(r"(?<=[A-Za-z])(\d+(?:\.\d+)?)(mg|ml|mcg|g)\b", r" \1 \2", text, flags=re.IGNORECASE)
     text = re.sub(r"(?<=[A-Za-z])(?=\d+(?:\.\d+)?\s*(?:mg|ml|mcg|g|iu|me)\b)", " ", text, flags=re.IGNORECASE)
 

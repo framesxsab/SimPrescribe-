@@ -10,7 +10,6 @@ if not (BASE_DIR / "templates").is_dir() and (Path(sys.prefix) / "templates").is
     BASE_DIR = Path(sys.prefix)
 dotenv_path = BASE_DIR / ".env"
 load_dotenv(dotenv_path if dotenv_path.is_file() else Path.cwd() / ".env")
-os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
 
 
 @dataclass(frozen=True)
@@ -39,8 +38,6 @@ class Settings:
     max_image_pixels: int = int(os.environ.get("MAX_IMAGE_PIXELS", "40000000"))
     min_ocr_confidence: float = float(os.environ.get("MIN_OCR_CONFIDENCE", "0.80"))
     ocr_cache_dir: Path = Path(os.environ.get("OCR_CACHE_DIR", str(BASE_DIR / "tmp" / "ocr-cache")))
-    paddle_home: Path = Path(os.environ.get("PADDLE_HOME", str(ocr_cache_dir / "paddle")))
-    paddlex_cache_home: Path = Path(os.environ.get("PADDLE_PDX_CACHE_HOME", str(ocr_cache_dir / "paddlex")))
     inference_provider: str = os.environ.get("INFERENCE_PROVIDER", "fallback")
     model_api_url: str = os.environ.get("MODEL_API_URL", "")
     model_api_key: str = os.environ.get("MODEL_API_KEY", "")
@@ -59,11 +56,10 @@ class Settings:
     trust_proxy_headers: bool = os.environ.get("TRUST_PROXY_HEADERS", "false").strip().lower() in {"1", "true", "yes", "on"}
 
     def __post_init__(self) -> None:
-        for field_name in ("ocr_cache_dir", "paddle_home", "paddlex_cache_home"):
-            configured = Path(getattr(self, field_name))
-            if not configured.is_absolute():
-                configured = (BASE_DIR / configured).resolve()
-            object.__setattr__(self, field_name, configured)
+        configured = Path(self.ocr_cache_dir)
+        if not configured.is_absolute():
+            configured = (BASE_DIR / configured).resolve()
+        object.__setattr__(self, "ocr_cache_dir", configured)
 
     @property
     def max_upload_bytes(self) -> int:
@@ -87,7 +83,7 @@ class Settings:
 
     def validate_runtime(self) -> None:
         errors: list[str] = []
-        for variable, directory in (("OCR_CACHE_DIR", self.ocr_cache_dir), ("PADDLE_HOME", self.paddle_home), ("PADDLE_PDX_CACHE_HOME", self.paddlex_cache_home)):
+        for variable, directory in (("OCR_CACHE_DIR", self.ocr_cache_dir),):
             try:
                 directory.mkdir(parents=True, exist_ok=True)
                 with tempfile.NamedTemporaryFile(dir=directory, prefix=".write-test-", delete=False) as handle:

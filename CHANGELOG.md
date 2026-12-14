@@ -24,6 +24,7 @@ This changelog records user-visible release changes. Dates use ISO 8601.
 
 ### Changed
 
+- Replaced the heavy `paddlepaddle` + `paddleocr` + `paddlex` OCR stack with lightweight `rapidocr` (v3.x + `onnxruntime`, PP-OCRv6), caching ONNX models under `OCR_CACHE_DIR/rapidocr`.
 - Merged `optional_reference_index.py` into `simpliscribe/lexicon_index.py` (`data/medicine_lexicon.sqlite`) and moved source CSVs under `data/`.
 - Isolated PostgreSQL recovery runbook tests behind `@pytest.mark.ops` so default `pytest` runs without Postgres CLI binaries.
 

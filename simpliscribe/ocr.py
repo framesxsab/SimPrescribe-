@@ -1,17 +1,13 @@
 import logging
-import os
 import time
 import uuid
 from collections.abc import Mapping, Sequence
-from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from math import ceil
 from pathlib import Path
 from threading import Lock
 from typing import Any
-
-os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
 
 import cv2
 import fitz
@@ -25,6 +21,9 @@ from .image_preprocess import (
     preprocess_document_image,
 )
 
+OCR_ENGINE_NAME = "rapidocr-ppocrv6"
+PDF_RENDER_SCALE = 2
+
 _ocr_reader: Any | None = None
 _ocr_reader_lock = Lock()
 _ocr_inference_lock = Lock()
@@ -32,7 +31,6 @@ _ocr_state = "not_started"
 _ocr_error_code: str | None = None
 ocr_analysis_id: ContextVar[str] = ContextVar("ocr_analysis_id", default="")
 logger = logging.getLogger(__name__)
-PDF_RENDER_SCALE = 2
 
 
 @dataclass(frozen=True)
@@ -64,6 +62,7 @@ class OCRResult:
     image_width: int | None = None
     image_height: int | None = None
     image_quality: dict[str, Any] | None = None
+    ocr_engine: str = OCR_ENGINE_NAME
 
 
 def _as_confidence(value: Any) -> float | None:
@@ -81,6 +80,8 @@ def _coerce_polygon_points(raw_poly: Any) -> list[tuple[float, float]]:
         raw_poly = raw_poly.tolist()
     if not isinstance(raw_poly, (list, tuple)):
         return []
+    if len(raw_poly) == 4 and all(isinstance(item, (int, float)) for item in raw_poly):
+        return _polygon_from_box(raw_poly)
     points: list[tuple[float, float]] = []
     for item in raw_poly:
         if hasattr(item, "tolist"):
@@ -107,25 +108,6 @@ def _polygon_from_box(raw_box: Any) -> list[tuple[float, float]]:
     return []
 
 
-def _extract_raw_polygon(
-    index: int,
-    *,
-    rec_polys: Any,
-    dt_polys: Any,
-    rec_boxes: Any,
-) -> list[tuple[float, float]]:
-    for container in (rec_polys, dt_polys):
-        if container is not None and index < len(container):
-            pts = _coerce_polygon_points(container[index])
-            if len(pts) >= 3:
-                return pts
-    if rec_boxes is not None and index < len(rec_boxes):
-        pts = _polygon_from_box(rec_boxes[index])
-        if len(pts) >= 3:
-            return pts
-    return []
-
-
 def _normalize_line_geometry(
     raw_points: Sequence[Sequence[float]],
     *,
@@ -144,8 +126,8 @@ def _normalize_line_geometry(
     return bbox, norm_poly
 
 
-def _collect_paddle_lines(
-    results: Any,
+def _collect_rapidocr_lines(
+    result: Any,
     *,
     inverse_affine: Sequence[Sequence[float]] | None = None,
     image_width: int | None = None,
@@ -153,120 +135,98 @@ def _collect_paddle_lines(
     page_index: int = 0,
     start_index: int = 0,
 ) -> list[OCRLine]:
-    """Support PaddleOCR 2.x nested lists and 3.x PaddleX result objects with geometry."""
-    pages = results if isinstance(results, (list, tuple)) else [results]
+    """Convert RapidOCROutput (boxes, txts, scores) into normalized OCRLine entries."""
+    if result is None:
+        return []
+
+    if isinstance(result, Mapping):
+        txts = result.get("txts")
+        scores = result.get("scores")
+        boxes = result.get("boxes")
+    else:
+        txts = getattr(result, "txts", None)
+        scores = getattr(result, "scores", None)
+        boxes = getattr(result, "boxes", None)
+
+    if txts is None or isinstance(txts, (str, bytes)) or not isinstance(txts, Sequence):
+        return []
+
+    score_values = list(scores) if scores is not None and not isinstance(scores, (str, bytes)) else []
+    box_values = list(boxes) if boxes is not None and not isinstance(boxes, (str, bytes)) else []
+
     lines: list[OCRLine] = []
     next_index = start_index
-    for page in pages:
-        if isinstance(page, Mapping):
-            texts = page.get("rec_texts")
-            scores = page.get("rec_scores")
-            rec_polys = page.get("rec_polys")
-            dt_polys = page.get("dt_polys")
-            rec_boxes = page.get("rec_boxes")
-        else:
-            texts = getattr(page, "rec_texts", None)
-            scores = getattr(page, "rec_scores", None)
-            rec_polys = getattr(page, "rec_polys", None)
-            dt_polys = getattr(page, "dt_polys", None)
-            rec_boxes = getattr(page, "rec_boxes", None)
-
-        if isinstance(texts, (list, tuple)):
-            score_values = scores if isinstance(scores, (list, tuple)) else []
-            for index, value in enumerate(texts):
-                text = str(value).strip()
-                if not text:
-                    continue
-                score = score_values[index] if index < len(score_values) else None
-                raw_poly = _extract_raw_polygon(
-                    index,
-                    rec_polys=rec_polys,
-                    dt_polys=dt_polys,
-                    rec_boxes=rec_boxes,
-                )
-                bbox, norm_poly = _normalize_line_geometry(
-                    raw_poly,
-                    inverse_affine=inverse_affine,
-                    image_width=image_width,
-                    image_height=image_height,
-                )
-                lines.append(
-                    OCRLine(
-                        text=text,
-                        confidence=_as_confidence(score),
-                        line_index=next_index,
-                        bbox=bbox,
-                        polygon=norm_poly,
-                        page_index=page_index,
-                    )
-                )
-                next_index += 1
+    for index, value in enumerate(txts):
+        text = str(value).strip()
+        if not text:
             continue
-
-        if not isinstance(page, list):
-            continue
-        for item in page:
-            if not isinstance(item, (list, tuple)) or len(item) < 2:
-                continue
-            raw_poly = _coerce_polygon_points(item[0])
-            candidate = item[1]
-            if isinstance(candidate, (list, tuple)) and candidate:
-                text = str(candidate[0]).strip()
-                if text:
-                    bbox, norm_poly = _normalize_line_geometry(
-                        raw_poly,
-                        inverse_affine=inverse_affine,
-                        image_width=image_width,
-                        image_height=image_height,
-                    )
-                    lines.append(
-                        OCRLine(
-                            text=text,
-                            confidence=_as_confidence(candidate[1] if len(candidate) > 1 else None),
-                            line_index=next_index,
-                            bbox=bbox,
-                            polygon=norm_poly,
-                            page_index=page_index,
-                        )
-                    )
-                    next_index += 1
+        score = score_values[index] if index < len(score_values) else None
+        raw_poly = _coerce_polygon_points(box_values[index]) if index < len(box_values) else []
+        bbox, norm_poly = _normalize_line_geometry(
+            raw_poly,
+            inverse_affine=inverse_affine,
+            image_width=image_width,
+            image_height=image_height,
+        )
+        lines.append(
+            OCRLine(
+                text=text,
+                confidence=_as_confidence(score),
+                line_index=next_index,
+                bbox=bbox,
+                polygon=norm_poly,
+                page_index=page_index,
+            )
+        )
+        next_index += 1
     return lines
 
 
-def _collect_paddle_text(results: Any) -> list[str]:
-    return [line.text for line in _collect_paddle_lines(results)]
+def _collect_rapidocr_text(result: Any) -> list[str]:
+    return [line.text for line in _collect_rapidocr_lines(result)]
 
 
-@contextmanager
-def _paddle_runtime_environment():
+def _rapidocr_model_dir() -> Path:
     cache_dir = Path(getattr(settings, "ocr_cache_dir", Path("tmp/ocr-cache")))
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    paddle_home = Path(getattr(settings, "paddle_home", cache_dir / "paddle"))
-    paddle_home.mkdir(parents=True, exist_ok=True)
-    paddlex_cache = Path(getattr(settings, "paddlex_cache_home", cache_dir / "paddlex"))
-    paddlex_cache.mkdir(parents=True, exist_ok=True)
-    logger.info("ocr_cache_configured=true ocr_cache_writable=true")
+    model_dir = cache_dir / "rapidocr"
+    model_dir.mkdir(parents=True, exist_ok=True)
+    return model_dir
 
-    previous = {
-        "USERPROFILE": os.environ.get("USERPROFILE"),
-        "HOME": os.environ.get("HOME"),
-        "PADDLE_HOME": os.environ.get("PADDLE_HOME"),
-        "PADDLE_PDX_CACHE_HOME": os.environ.get("PADDLE_PDX_CACHE_HOME"),
-        "PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK": os.environ.get("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK"),
+
+def _build_rapidocr_params(rapidocr_module: Any, model_dir: Path) -> dict[str, Any]:
+    preprocess_enabled = bool(getattr(settings, "ocr_preprocess_enabled", True))
+    ocr_language = str(getattr(settings, "ocr_language", "en") or "en").strip().lower() or "en"
+    params: dict[str, Any] = {
+        "Global.model_root_dir": str(model_dir),
+        "Global.use_cls": not preprocess_enabled,
+        "Global.text_score": 0.0,
+        "Global.log_level": "warning",
+        "EngineConfig.onnxruntime.use_cuda": bool(getattr(settings, "ocr_use_gpu", False)),
     }
-    try:
-        os.environ["USERPROFILE"] = str(cache_dir)
-        os.environ["HOME"] = str(cache_dir)
-        os.environ["PADDLE_HOME"] = str(paddle_home)
-        os.environ["PADDLE_PDX_CACHE_HOME"] = str(paddlex_cache)
-        os.environ["PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK"] = "True"
-        yield
-    finally:
-        for key, value in previous.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
+    ocr_version_enum = getattr(rapidocr_module, "OCRVersion", None)
+    if ocr_version_enum is not None:
+        params["Det.ocr_version"] = ocr_version_enum.PPOCRV6
+        params["Rec.ocr_version"] = ocr_version_enum.PPOCRV6
+
+    lang_det_enum = getattr(rapidocr_module, "LangDet", None)
+    if lang_det_enum is not None:
+        try:
+            params["Det.lang_type"] = lang_det_enum(ocr_language)
+        except ValueError:
+            params["Det.lang_type"] = ocr_language
+    else:
+        params["Det.lang_type"] = ocr_language
+
+    lang_rec_enum = getattr(rapidocr_module, "LangRec", None)
+    if lang_rec_enum is not None:
+        try:
+            params["Rec.lang_type"] = lang_rec_enum(ocr_language)
+        except ValueError:
+            params["Rec.lang_type"] = ocr_language
+    else:
+        params["Rec.lang_type"] = ocr_language
+
+    return params
 
 
 def get_ocr_reader() -> Any:
@@ -274,86 +234,69 @@ def get_ocr_reader() -> Any:
     if _ocr_reader is not None:
         return _ocr_reader
 
-    # Paddle backends can fail when initialized concurrently.
     with _ocr_reader_lock:
         if _ocr_reader is not None:
             return _ocr_reader
 
         _ocr_state = "initializing"
         _ocr_error_code = None
-        logger.info("ocr_state=initializing")
+        logger.info("ocr_state=initializing provider=rapidocr")
         started = time.monotonic()
         import_started = time.monotonic()
 
         try:
-            with _paddle_runtime_environment():
-                try:
-                    from paddleocr import PaddleOCR
-                except ImportError as exc:
-                    raise RuntimeError(
-                        "PaddleOCR is not installed. Install `paddlepaddle` and `paddleocr` before running OCR."
-                    ) from exc
-                if analysis_id := ocr_analysis_id.get():
-                    logger.info("analysis_id=%s stage=ocr_import duration_ms=%d provider=paddle status=ok", analysis_id, round((time.monotonic() - import_started) * 1000))
+            model_dir = _rapidocr_model_dir()
+            logger.info("ocr_cache_configured=true ocr_cache_writable=true model_dir=%s", model_dir)
+            try:
+                import rapidocr as rapidocr_module
 
-            reader = None
-            init_errors: list[Exception] = []
+                rapidocr_cls = getattr(rapidocr_module, "RapidOCR", None)
+                if rapidocr_cls is None:
+                    raise ImportError("RapidOCR class is unavailable")
+            except ImportError as exc:
+                raise RuntimeError(
+                    "RapidOCR is not installed. Install `rapidocr` and `onnxruntime` before running OCR."
+                ) from exc
+
+            if analysis_id := ocr_analysis_id.get():
+                logger.info(
+                    "analysis_id=%s stage=ocr_import duration_ms=%d provider=rapidocr status=ok",
+                    analysis_id,
+                    round((time.monotonic() - import_started) * 1000),
+                )
+
             construction_started = time.monotonic()
+            params = _build_rapidocr_params(rapidocr_module, model_dir)
+            try:
+                reader = rapidocr_cls(params=params)
+            except TypeError:
+                reader = rapidocr_cls()
 
-            with _paddle_runtime_environment():
-                # Disable PaddleX doc orientation/unwarping so our OpenCV preprocessor owns coordinate geometry.
-                for kwargs in (
-                    {
-                        "lang": settings.ocr_language,
-                        "device": "gpu" if settings.ocr_use_gpu else "cpu",
-                        "enable_mkldnn": False,
-                        "use_doc_orientation_classify": False,
-                        "use_doc_unwarping": False,
-                        "use_textline_orientation": True,
-                        "show_log": False,
-                    },
-                    {
-                        "lang": settings.ocr_language,
-                        "device": "gpu" if settings.ocr_use_gpu else "cpu",
-                        "enable_mkldnn": False,
-                        "use_doc_orientation_classify": False,
-                        "use_doc_unwarping": False,
-                        "use_textline_orientation": True,
-                    },
-                    {
-                        "lang": settings.ocr_language,
-                        "enable_mkldnn": False,
-                        "use_angle_cls": True,
-                        "use_gpu": settings.ocr_use_gpu,
-                        "show_log": False,
-                    },
-                    {
-                        "lang": settings.ocr_language,
-                        "enable_mkldnn": False,
-                        "use_angle_cls": True,
-                        "use_gpu": settings.ocr_use_gpu,
-                    },
-                ):
-                    try:
-                        reader = PaddleOCR(**kwargs)
-                        break
-                    except (TypeError, ValueError) as exc:
-                        init_errors.append(exc)
-
-            if reader is None:
-                last_error = init_errors[-1] if init_errors else RuntimeError("Unknown PaddleOCR initialization failure.")
-                raise RuntimeError(f"Failed to initialize PaddleOCR: {last_error}") from last_error
+            if callable(getattr(reader, "_load_det_model", None)):
+                reader._load_det_model()
+            if params.get("Global.use_cls") and callable(getattr(reader, "_load_cls_model", None)):
+                reader._load_cls_model()
+            if callable(getattr(reader, "_load_rec_model", None)):
+                reader._load_rec_model()
 
             _ocr_reader = reader
             _ocr_state = "ready"
             if analysis_id := ocr_analysis_id.get():
-                logger.info("analysis_id=%s stage=ocr_reader_construction duration_ms=%d provider=paddle status=ok", analysis_id, round((time.monotonic() - construction_started) * 1000))
-                logger.info("analysis_id=%s stage=ocr_initialization duration_ms=%d provider=paddle status=ok", analysis_id, round((time.monotonic() - started) * 1000))
+                logger.info(
+                    "analysis_id=%s stage=ocr_reader_construction duration_ms=%d provider=rapidocr status=ok",
+                    analysis_id,
+                    round((time.monotonic() - construction_started) * 1000),
+                )
+                logger.info(
+                    "analysis_id=%s stage=ocr_initialization duration_ms=%d provider=rapidocr status=ok",
+                    analysis_id,
+                    round((time.monotonic() - started) * 1000),
+                )
             return _ocr_reader
         except Exception:
             _ocr_state = "failed"
             _ocr_error_code = "OCR_INIT_FAILED"
-            logger.warning("stage=ocr_initialization status=error error_code=OCR_INIT_FAILED")
+            logger.warning("stage=ocr_initialization provider=rapidocr status=error error_code=OCR_INIT_FAILED")
             raise
 
 
@@ -366,10 +309,13 @@ def warm_ocr_reader() -> bool:
     started = time.monotonic()
     try:
         get_ocr_reader()
-        logger.info("stage=ocr_warmup duration_ms=%d status=ready", round((time.monotonic() - started) * 1000))
+        logger.info("stage=ocr_warmup provider=rapidocr duration_ms=%d status=ready", round((time.monotonic() - started) * 1000))
         return True
     except Exception:
-        logger.warning("stage=ocr_warmup duration_ms=%d status=error error_code=OCR_INIT_FAILED", round((time.monotonic() - started) * 1000))
+        logger.warning(
+            "stage=ocr_warmup provider=rapidocr duration_ms=%d status=error error_code=OCR_INIT_FAILED",
+            round((time.monotonic() - started) * 1000),
+        )
         return False
 
 
@@ -456,7 +402,7 @@ def extract_ocr_result(file_path: Path) -> OCRResult:
                 logger.info("analysis_id=%s stage=pdf_conversion duration_ms=%d provider=fitz status=ok", analysis_id, round((time.monotonic() - started) * 1000))
             temp_images = list(input_paths)
 
-        # Prepare pages and run the Pre-OCR quality gate BEFORE loading or invoking PaddleOCR
+        # Prepare pages and run the Pre-OCR quality gate BEFORE loading or invoking RapidOCR
         # so unusable/blank/blurred prescriptions fail fast in < 50 ms.
         prepared_pages: list[tuple[Path, Any, int | None, int | None]] = []
         first_width: int | None = None
@@ -506,9 +452,9 @@ def extract_ocr_result(file_path: Path) -> OCRResult:
                 inference_started = time.monotonic()
                 try:
                     try:
-                        results = reader.ocr(str(ocr_path), cls=True)
+                        results = reader(str(ocr_path), use_cls=not preprocess_enabled)
                     except TypeError:
-                        results = reader.ocr(str(ocr_path))
+                        results = reader(str(ocr_path))
                 except Exception:
                     engine_failed = True
                     break
@@ -517,7 +463,7 @@ def extract_ocr_result(file_path: Path) -> OCRResult:
             if results is not None:
                 postprocessing_started = time.monotonic()
                 lines.extend(
-                    _collect_paddle_lines(
+                    _collect_rapidocr_lines(
                         results,
                         inverse_affine=inv_affine,
                         image_width=orig_w,
@@ -529,9 +475,9 @@ def extract_ocr_result(file_path: Path) -> OCRResult:
 
         if analysis_id := ocr_analysis_id.get():
             logger.info("analysis_id=%s stage=ocr_lock_wait duration_ms=%d provider=local status=ok", analysis_id, round(lock_wait_duration * 1000))
-            logger.info("analysis_id=%s stage=ocr_inference duration_ms=%d provider=paddle status=%s", analysis_id, round(inference_duration * 1000), "error" if engine_failed else "ok")
+            logger.info("analysis_id=%s stage=ocr_inference duration_ms=%d provider=rapidocr status=%s", analysis_id, round(inference_duration * 1000), "error" if engine_failed else "ok")
             logger.info("analysis_id=%s stage=ocr_postprocessing duration_ms=%d provider=local status=%s", analysis_id, round((time.monotonic() - postprocessing_started) * 1000), "error" if engine_failed else "ok")
-            logger.info("analysis_id=%s stage=ocr_execution duration_ms=%d provider=paddle status=%s", analysis_id, round((time.monotonic() - started) * 1000), "error" if engine_failed else "ok")
+            logger.info("analysis_id=%s stage=ocr_execution duration_ms=%d provider=rapidocr status=%s", analysis_id, round((time.monotonic() - started) * 1000), "error" if engine_failed else "ok")
 
         text = "\n".join(line.text for line in lines)
         scores = [line.confidence for line in lines if line.confidence is not None]
@@ -553,6 +499,7 @@ def extract_ocr_result(file_path: Path) -> OCRResult:
             image_width=first_width,
             image_height=first_height,
             image_quality=first_quality,
+            ocr_engine=OCR_ENGINE_NAME,
         )
     finally:
         for path in temp_images:
