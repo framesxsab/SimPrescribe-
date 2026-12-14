@@ -19,7 +19,19 @@ from .schemas import HealthResponse, LiveResponse
 from .security import authenticate, current_user, csrf_token, owner_id, verify_csrf
 from .storage import append_audit_event, get_analysis_record, load_audit_events, ping_database, purge_expired, purge_expired_prescription_files
 from .ocr import get_ocr_state, warm_ocr_reader
-from .web import download_report, export_audit_csv, history_payload, prescription_source, render_dashboard, render_details, render_history, retry_processing, review_analysis, start_analysis
+from .web import (
+    download_report,
+    export_audit_csv,
+    history_payload,
+    prescription_source,
+    prescription_source_image,
+    render_dashboard,
+    render_details,
+    render_history,
+    retry_processing,
+    review_analysis,
+    start_analysis,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -272,6 +284,11 @@ async def review(request: Request, analysis_id: str):
 @app.get("/api/analyses/{analysis_id}/source")
 async def get_prescription_source(request: Request, analysis_id: str):
     return await prescription_source(request, analysis_id)
+
+
+@app.get("/api/analyses/{analysis_id}/source-image")
+async def get_prescription_source_image(request: Request, analysis_id: str):
+    return await prescription_source_image(request, analysis_id)
 
 
 @app.get("/api/metrics")

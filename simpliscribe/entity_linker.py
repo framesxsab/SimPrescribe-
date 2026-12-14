@@ -583,7 +583,59 @@ def link_medication_candidate(
     )
 
 
-_LASA_CACHE: dict[tuple[str, str, frozenset[str]], dict[str, Any]] = {}
+_LASA_CACHE: dict[tuple[str, str, frozenset[str], str], dict[str, Any]] = {}
+
+
+def _plain_levenshtein(a: str, b: str) -> int:
+    s1 = normalize_for_linking(a)
+    s2 = normalize_for_linking(b)
+    if s1 == s2:
+        return 0
+    if not s1:
+        return len(s2)
+    if not s2:
+        return len(s1)
+    prev = list(range(len(s2) + 1))
+    for i, c1 in enumerate(s1, start=1):
+        curr = [i]
+        for j, c2 in enumerate(s2, start=1):
+            cost = 0 if c1 == c2 else 1
+            curr.append(min(curr[-1] + 1, prev[j] + 1, prev[j - 1] + cost))
+        prev = curr
+    return prev[-1]
+
+
+def _shares_brand_root(stem: str, cand_stem: str) -> bool:
+    s1 = normalize_for_linking(stem)
+    s2 = normalize_for_linking(cand_stem)
+    if not s1 or not s2:
+        return False
+    if s2.startswith(s1) or s1.startswith(s2):
+        return True
+    tok1 = s1.split()[0]
+    tok2 = s2.split()[0]
+    return min(len(tok1), len(tok2)) >= 3 and tok1[:3] == tok2[:3]
+
+
+def _distinct_medicine_count(
+    cand_stem: str,
+    *,
+    index: Any = None,
+    mem: dict[str, Any] | None = None,
+) -> int:
+    if index is not None:
+        if hasattr(index, "distinct_medicine_count_for_stem"):
+            return int(index.distinct_medicine_count_for_stem(cand_stem))
+        return len({
+            normalize_for_linking(_entry_fields(row)[0])
+            for _alias, row in index.variants_for_stem(cand_stem, limit=10)
+        })
+    if mem is not None:
+        return len({
+            normalize_for_linking(_entry_fields(entry)[0])
+            for _alias, entry in mem["variants"].get(cand_stem, ())
+        })
+    return 0
 
 
 def check_lasa_risk(
@@ -591,6 +643,7 @@ def check_lasa_risk(
     matched_composition: str,
     *,
     matched_alias: str = "",
+    match_method: str = "exact",
     index: Any = None,
     lexicon: Mapping[str, Any] | None = None,
     limit: int = 3,
@@ -606,7 +659,8 @@ def check_lasa_risk(
         my_salts = frozenset({_SALT_ALIASES.get(stem, stem)}) if stem in HIGH_ALERT_LASA_PAIRS else frozenset()
 
     backend_tag = str(getattr(index, "path", "")) if index is not None else f"mem:{len(lexicon) if lexicon is not None else 0}"
-    cache_key = (backend_tag, stem, my_salts)
+    method_key = str(match_method or "exact")
+    cache_key = (backend_tag, stem, my_salts, method_key)
     cached = _LASA_CACHE.get(cache_key)
     if cached is not None:
         return cached
@@ -639,12 +693,14 @@ def check_lasa_risk(
     # 2. Dynamic lexicon neighbors via phonetic key first, then FTS5 trigram only if not already flagged.
     if not candidates:
         dynamic_rows: list[tuple[str, Any]] = []
+        mem: dict[str, Any] | None = None
         if index is not None:
             pkey = phonetic_key(stem)
             if pkey:
                 dynamic_rows.extend(index.search_phonetic(pkey, limit=25))
             if not dynamic_rows:
                 dynamic_rows.extend(index.search_trigrams([stem], limit=25))
+            is_large_lexicon = hasattr(index, "stem_count") and index.stem_count() >= 100
         elif lexicon is not None:
             mem = _get_memory_stem_index(lexicon)
             stems_dict = mem["stems"]
@@ -656,6 +712,9 @@ def check_lasa_risk(
                 for gram in extract_trigrams(stem):
                     for cand_stem in mem["trigrams"].get(gram, ())[:20]:
                         dynamic_rows.append((cand_stem, stems_dict[cand_stem][1]))
+            is_large_lexicon = len(lexicon) >= 500
+        else:
+            is_large_lexicon = False
 
         my_pkey = phonetic_key(stem)
         for cand_stem, obj in dynamic_rows:
@@ -668,11 +727,27 @@ def check_lasa_risk(
             # Same active salt is NOT a LASA hazard.
             if cand_salts == my_salts:
                 continue
+            # Suppress combo/superset extensions of the same brand root (e.g., Telma -> Telmi A, Azithral -> Azithral-A).
+            if my_salts < cand_salts and _shares_brand_root(stem, cand_stem):
+                continue
+            # Filter obscure single-entry noise neighbors in large production lexicons.
+            if is_large_lexicon and _distinct_medicine_count(cand_stem, index=index, mem=mem) < 2:
+                continue
+
             sim = ocr_similarity(stem, cand_stem)
-            same_phonetic = bool(my_pkey and phonetic_key(cand_stem) == my_pkey)
-            if sim >= 0.80 or (same_phonetic and sim >= 0.72):
-                seen_stems.add(cand_stem)
-                candidates.append((cand_stem, name, comp, round(sim, 4)))
+            if len(stem) <= 5:
+                if not (sim >= 0.90 and ocr_weighted_distance(stem, cand_stem) <= 0.45):
+                    continue
+            elif method_key == "exact":
+                if not (sim >= 0.88 and _plain_levenshtein(stem, cand_stem) <= 1):
+                    continue
+            else:
+                same_phonetic = bool(my_pkey and phonetic_key(cand_stem) == my_pkey)
+                if not (sim >= 0.80 or (same_phonetic and sim >= 0.72)):
+                    continue
+
+            seen_stems.add(cand_stem)
+            candidates.append((cand_stem, name, comp, round(sim, 4)))
 
     candidates.sort(key=lambda item: (-item[3], item[1]))
     top = [

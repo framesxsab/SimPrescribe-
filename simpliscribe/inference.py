@@ -7,7 +7,7 @@ from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from threading import Lock
-from typing import Any
+from typing import Any, Mapping, Sequence
 
 import httpx
 
@@ -1070,6 +1070,9 @@ def build_medication_record(
     include_optional: bool = True,
     raw_extracted_name: str = "",
     raw_segment: str = "",
+    source_line_indices: list[int] | None = None,
+    source_bboxes: list[list[float]] | None = None,
+    ocr_line_confidence: float | None = None,
 ) -> dict[str, Any]:
     resolved_category = category.strip() or "General"
     if resolved_category.lower() == "general" and entry and entry.category:
@@ -1115,6 +1118,7 @@ def build_medication_record(
             payload["name"],
             entry.composition,
             matched_alias=match.matched_alias if match is not None else "",
+            match_method=match_method,
             index=persistent_index,
             lexicon=None if persistent_index is not None else load_medicine_lexicon(),
         )
@@ -1138,6 +1142,9 @@ def build_medication_record(
     )
     payload["sig"] = compiled_sig
     payload["dosing_flags"] = dosing_flags
+    payload["source_line_indices"] = list(source_line_indices or [])
+    payload["source_bboxes"] = [list(box) for box in (source_bboxes or [])]
+    payload["ocr_line_confidence"] = ocr_line_confidence
     for flag in dosing_flags:
         if flag not in review_reasons:
             review_reasons.append(flag)
@@ -1347,9 +1354,99 @@ def enrich_medications(medications: list[dict[str, Any]]) -> list[dict[str, Any]
     return normalized
 
 
-def refine_model_medications(raw_text: str, medications: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _normalize_ocr_line_entry(item: Any, fallback_index: int) -> dict[str, Any]:
+    if isinstance(item, Mapping):
+        raw_idx = item.get("line_index")
+        line_index = int(raw_idx) if raw_idx is not None else fallback_index
+        text = str(item.get("text") or "")
+        conf_val = item.get("confidence")
+        bbox = item.get("bbox")
+    else:
+        raw_idx = getattr(item, "line_index", None)
+        line_index = int(raw_idx) if raw_idx is not None else fallback_index
+        text = str(getattr(item, "text", "") or "")
+        conf_val = getattr(item, "confidence", None)
+        bbox = getattr(item, "bbox", None)
+
+    norm_bbox: list[float] | None = None
+    if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
+        try:
+            norm_bbox = [float(v) for v in bbox]
+        except (TypeError, ValueError):
+            norm_bbox = None
+
+    confidence: float | None = None
+    if conf_val is not None:
+        try:
+            score = float(conf_val)
+            if 0.0 <= score <= 1.0:
+                confidence = score
+        except (TypeError, ValueError):
+            confidence = None
+
+    return {
+        "line_index": line_index,
+        "text": text,
+        "confidence": confidence,
+        "bbox": norm_bbox,
+    }
+
+
+def _provenance_for_line_indices(
+    line_indices: list[int],
+    line_map: dict[int, dict[str, Any]],
+) -> tuple[list[int], list[list[float]], float | None]:
+    unique_indices: list[int] = []
+    bboxes: list[list[float]] = []
+    confidences: list[float] = []
+    for idx in line_indices:
+        if idx not in unique_indices:
+            unique_indices.append(idx)
+            entry = line_map.get(idx)
+            if entry is not None:
+                if entry["bbox"] is not None:
+                    bboxes.append(list(entry["bbox"]))
+                if entry["confidence"] is not None:
+                    confidences.append(float(entry["confidence"]))
+    mean_conf = round(sum(confidences) / len(confidences), 4) if confidences else None
+    return unique_indices, bboxes, mean_conf
+
+
+def _segment_items_with_lines(
+    raw_text: str,
+    ocr_lines: Sequence[Any] | None,
+) -> tuple[list[tuple[str, list[int]]], dict[int, dict[str, Any]]]:
+    if not ocr_lines:
+        return [(segment, []) for segment in split_segments(raw_text)], {}
+
+    line_map: dict[int, dict[str, Any]] = {}
+    items: list[tuple[str, list[int]]] = []
+    for pos, raw_line in enumerate(ocr_lines):
+        normalized = _normalize_ocr_line_entry(raw_line, pos)
+        idx = normalized["line_index"]
+        line_map[idx] = normalized
+        line_text = normalized["text"].strip()
+        if not line_text:
+            continue
+        sub_segments = split_segments(line_text)
+        if sub_segments:
+            for sub in sub_segments:
+                items.append((sub, [idx]))
+        else:
+            items.append((line_text, [idx]))
+    if not items and raw_text.strip():
+        return [(segment, []) for segment in split_segments(raw_text)], line_map
+    return items, line_map
+
+
+def refine_model_medications(
+    raw_text: str,
+    medications: list[dict[str, Any]],
+    *,
+    ocr_lines: Sequence[Any] | None = None,
+) -> list[dict[str, Any]]:
     try:
-        fallback_result = fallback_extract(raw_text)
+        fallback_result = fallback_extract(raw_text, ocr_lines=ocr_lines)
         heuristic_medications = fallback_result.get("medications", []) if isinstance(fallback_result, dict) else fallback_result
     except Exception:
         return medications
@@ -1390,12 +1487,17 @@ def refine_model_medications(raw_text: str, medications: list[dict[str, Any]]) -
         if heuristic_dosage and heuristic_dosage != "N/A" and current_dosage == "N/A":
             merged["dosage"] = heuristic_dosage
 
+        if not merged.get("source_line_indices") and heuristic.get("source_line_indices"):
+            merged["source_line_indices"] = list(heuristic["source_line_indices"])
+            merged["source_bboxes"] = [list(box) for box in (heuristic.get("source_bboxes") or [])]
+            merged["ocr_line_confidence"] = heuristic.get("ocr_line_confidence")
+
         refined.append(merged)
 
     return refined
 
 
-def call_http_endpoint(raw_text: str) -> dict[str, Any]:
+def call_http_endpoint(raw_text: str, *, ocr_lines: Sequence[Any] | None = None) -> dict[str, Any]:
     if not settings.model_api_url:
         raise ValueError("MODEL_API_URL is required when INFERENCE_PROVIDER=endpoint.")
 
@@ -1420,31 +1522,47 @@ def call_http_endpoint(raw_text: str) -> dict[str, Any]:
 
     if not isinstance(medications, list):
         raise ValueError("Endpoint returned an invalid medications payload.")
-    medications = refine_model_medications(raw_text, medications)
-    parsed["medications"] = filter_junk_medications(enrich_medications(medications))
+    medications = refine_model_medications(raw_text, medications, ocr_lines=ocr_lines)
+    enriched = filter_junk_medications(enrich_medications(medications))
+    for idx, med in enumerate(enriched):
+        if idx < len(medications):
+            src_med = medications[idx]
+            if src_med.get("source_line_indices"):
+                med["source_line_indices"] = list(src_med["source_line_indices"])
+                med["source_bboxes"] = [list(box) for box in (src_med.get("source_bboxes") or [])]
+                med["ocr_line_confidence"] = src_med.get("ocr_line_confidence")
+    parsed["medications"] = enriched
     for key in ["patient_name", "doctor_name", "date"]:
         if key not in parsed:
             parsed[key] = "N/A"
     return parsed
 
 
-def fallback_extract(raw_text: str) -> dict[str, Any]:
-    raw_candidates = split_segments(raw_text)
-    candidates: list[str] = []
+def fallback_extract(raw_text: str, *, ocr_lines: Sequence[Any] | None = None) -> dict[str, Any]:
+    raw_items, line_map = _segment_items_with_lines(raw_text, ocr_lines)
+    candidates: list[tuple[str, list[int]]] = []
     index = 0
-    while index < len(raw_candidates):
-        segment = raw_candidates[index]
-        if re.fullmatch(r"\d{1,4}", segment) and index + 1 < len(raw_candidates) and re.fullmatch(r"(?i)(?:mg|ml|mcg|g|me)", raw_candidates[index + 1]):
-            segment = f"{segment} {raw_candidates[index + 1]}"
+    while index < len(raw_items):
+        segment, line_indices = raw_items[index]
+        merged_indices = list(line_indices)
+        if (
+            re.fullmatch(r"\d{1,4}", segment)
+            and index + 1 < len(raw_items)
+            and re.fullmatch(r"(?i)(?:mg|ml|mcg|g|me)", raw_items[index + 1][0])
+        ):
+            next_seg, next_indices = raw_items[index + 1]
+            segment = f"{segment} {next_seg}"
+            merged_indices.extend(next_indices)
             index += 1
         if candidates and (re.fullmatch(r"(?i)\d+(?:\.\d+)?\s?(?:mg|ml|mcg|g|me)", segment) or _is_dosing_continuation(segment)):
-            candidates[-1] = f"{candidates[-1]} {segment}"
+            prev_seg, prev_indices = candidates[-1]
+            candidates[-1] = (f"{prev_seg} {segment}", prev_indices + merged_indices)
         else:
-            candidates.append(segment)
+            candidates.append((segment, merged_indices))
         index += 1
     medications: list[dict[str, Any]] = []
     matched_compositions: list[str] = []
-    for raw_segment in candidates:
+    for raw_segment, seg_line_indices in candidates:
         segment = _preprocess_ocr_segment(raw_segment)
         if _is_junk_line(segment):
             continue
@@ -1484,6 +1602,7 @@ def fallback_extract(raw_text: str) -> dict[str, Any]:
         medication_type = dosage_form if dosage_form != "Medication" else "Medication"
         if entry and entry.dosage_form and dosage_form == "Medication":
             medication_type = title_case(entry.dosage_form)
+        src_indices, src_bboxes, line_conf = _provenance_for_line_indices(seg_line_indices, line_map)
         med_record = build_medication_record(
             name=name,
             category=category,
@@ -1497,6 +1616,9 @@ def fallback_extract(raw_text: str) -> dict[str, Any]:
             include_optional=False,
             raw_extracted_name=derived_name,
             raw_segment=segment,
+            source_line_indices=src_indices,
+            source_bboxes=src_bboxes,
+            ocr_line_confidence=line_conf,
         )
         med_record["_entry_composition"] = entry.composition if entry else ""
         medications.append(med_record)
@@ -1550,9 +1672,10 @@ def _heuristic_result(
     requested_provider: str,
     warnings: list[str],
     error_code: str | None = None,
+    ocr_lines: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     try:
-        extracted = fallback_extract(raw_text)
+        extracted = fallback_extract(raw_text, ocr_lines=ocr_lines)
         degraded = requested_provider != "fallback" or bool(error_code)
         return add_pipeline_metadata(
             extracted,
@@ -1575,7 +1698,7 @@ def _heuristic_result(
         )
 
 
-def structure_medications(raw_text: str) -> dict[str, Any]:
+def structure_medications(raw_text: str, *, ocr_lines: Sequence[Any] | None = None) -> dict[str, Any]:
     if not raw_text.strip():
         raise ValueError("No readable text was extracted from the uploaded document.")
 
@@ -1587,11 +1710,12 @@ def structure_medications(raw_text: str) -> dict[str, Any]:
             requested_provider=provider or "unknown",
             warnings=["The configured inference provider is unsupported; rule-based extraction was used."],
             error_code="UNSUPPORTED_PROVIDER",
+            ocr_lines=ocr_lines,
         )
 
     if provider == "endpoint":
         try:
-            parsed = call_http_endpoint(raw_text)
+            parsed = call_http_endpoint(raw_text, ocr_lines=ocr_lines)
             medications = parsed.get("medications")
             if not isinstance(medications, list):
                 raise ValueError("The endpoint returned an invalid medications payload.")
@@ -1604,6 +1728,7 @@ def structure_medications(raw_text: str) -> dict[str, Any]:
                 raw_text,
                 requested_provider=provider,
                 warnings=["The configured model endpoint was unavailable; rule-based extraction was used."],
+                ocr_lines=ocr_lines,
             )
 
-    return _heuristic_result(raw_text, requested_provider=provider, warnings=[])
+    return _heuristic_result(raw_text, requested_provider=provider, warnings=[], ocr_lines=ocr_lines)

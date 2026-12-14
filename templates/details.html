@@ -27,7 +27,7 @@
 <body class="min-h-screen bg-slate-50 text-slate-900">
     {% set current = 'details' %}
     {% include "partials/nav.html" %}
-    <main id="main-content" class="max-w-7xl mx-auto px-6 py-10">
+    <main id="main-content" class="{% if has_provenance_canvas %}max-w-[92rem]{% else %}max-w-7xl{% endif %} mx-auto px-6 py-10">
       {% set pipeline = analysis.pipeline or {} %}
       <div class="mb-6 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm text-amber-900">
         <strong>Please check this list.</strong> Compare every medicine and instruction with the original prescription before you rely on it.
@@ -109,10 +109,42 @@
             </span>
         </div>
 
-        <section class="grid gap-8 xl:grid-cols-[1fr_320px]">
+        <section class="grid gap-8 {% if has_provenance_canvas %}xl:grid-cols-[minmax(360px,430px)_minmax(0,1fr)_310px]{% else %}xl:grid-cols-[1fr_320px]{% endif %}">
+
+            {% if has_provenance_canvas %}
+            <section id="provenance-canvas-panel" aria-labelledby="provenance-canvas-heading" class="provenance-panel no-print">
+                <div class="provenance-panel-header">
+                    <div>
+                        <h2 id="provenance-canvas-heading" class="font-bold text-slate-900 text-sm">Source Scan Provenance</h2>
+                        <p class="text-xs text-slate-600 mt-0.5">Select a box or medication row to inspect OCR alignment.</p>
+                    </div>
+                    <div class="bbox-legend" aria-label="Bounding box status legend">
+                        <span class="bbox-legend-pill bbox-legend-verified">Matched</span>
+                        <span class="bbox-legend-pill bbox-legend-warning">Needs review</span>
+                        <span class="bbox-legend-pill bbox-legend-danger">LASA / Flag</span>
+                    </div>
+                </div>
+                <div class="bbox-toolbar" role="toolbar" aria-label="Prescription scan controls">
+                    <div class="bbox-toolbar-group">
+                        <button type="button" id="bbox-zoom-out" class="bbox-btn" aria-label="Zoom out">−</button>
+                        <span id="bbox-zoom-level" class="bbox-zoom-readout" aria-live="polite">100%</span>
+                        <button type="button" id="bbox-zoom-in" class="bbox-btn" aria-label="Zoom in">+</button>
+                        <button type="button" id="bbox-zoom-reset" class="bbox-btn" aria-label="Reset zoom to fit">Reset Fit</button>
+                    </div>
+                    <button type="button" id="bbox-toggle-ocr" class="bbox-btn bbox-btn-toggle" aria-pressed="false">All OCR Lines</button>
+                </div>
+                <div id="bbox-viewport" class="bbox-viewport" tabindex="0" aria-label="Prescription scan viewport">
+                    <div id="bbox-stage" class="bbox-stage">
+                        <img id="bbox-source-img" src="/api/analyses/{{ analysis.id }}/source-image" alt="Uploaded prescription scan for {{ analysis.filename }}" class="bbox-source-img"/>
+                        <svg id="bbox-overlay" class="bbox-overlay" viewBox="0 0 1000 1000" preserveAspectRatio="none" role="group" aria-label="Detected medication and OCR regions"></svg>
+                    </div>
+                </div>
+                <p id="bbox-status" class="sr-only" aria-live="polite"></p>
+            </section>
+            {% endif %}
 
             <!-- Medications Table -->
-            <div>
+            <div class="min-w-0">
                 <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
                     <div class="px-6 py-4 border-b border-slate-100 bg-slate-50/80">
                             <h2 class="font-bold text-slate-900">Medicine list</h2>
@@ -134,7 +166,7 @@
                             <tbody class="divide-y divide-slate-100">
                                 {% if analysis.medications %}
                                 {% for med in analysis.medications %}
-                                <tr class="hover:bg-slate-50/60 transition-colors">
+                                <tr class="med-sync-row hover:bg-slate-50/60 transition-colors" data-med-index="{{ loop.index0 }}" tabindex="0">
                                     <td data-label="Medicine" class="px-6 py-4 align-top">
                                         <div class="font-bold text-slate-900 text-sm">{{ med.name }}</div>
                                         <div class="text-[10px] uppercase tracking-wide font-semibold text-slate-500 mt-0.5">{{ med.type }}</div>
@@ -357,6 +389,10 @@
         </section>
     </main>
     <script src="/static/workspace.js"></script>
+    {% if has_provenance_canvas %}
+    <script id="provenance-data" type="application/json">{{ provenance_json|safe }}</script>
+    <script src="/static/bbox_canvas.js"></script>
+    {% endif %}
     <script>
       document.querySelectorAll('[data-review-status]').forEach((button) => {
         button.addEventListener('click', async () => {

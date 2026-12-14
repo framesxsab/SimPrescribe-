@@ -47,6 +47,7 @@ class Settings:
     request_timeout_seconds: float = float(os.environ.get("REQUEST_TIMEOUT_SECONDS", "60"))
     ocr_language: str = os.environ.get("OCR_LANGUAGE", "en")
     ocr_use_gpu: bool = os.environ.get("OCR_USE_GPU", "false").strip().lower() in {"1", "true", "yes", "on"}
+    ocr_preprocess_enabled: bool = os.environ.get("OCR_PREPROCESS_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
     # When the app sits behind a trusted reverse proxy, rate limiting keys on the
     # first X-Forwarded-For hop instead of the proxy's own IP. Keep this OFF unless
     # the proxy strips inbound X-Forwarded-For from clients (otherwise it is spoofable).

@@ -244,3 +244,66 @@ def test_real_medicine_lexicon_sqlite_is_current_with_fts5():
     index_path = Path("data/medicine_lexicon.sqlite")
     if index_path.is_file():
         assert is_current(index_path)
+
+
+def test_lasa_suppresses_combo_superset_and_everyday_staples(tmp_path):
+    telma = _entry("Telma 40 Tablet", "Telmisartan (40mg)")
+    telmi_a = _entry("Telmi A 40mg/5mg Tablet", "Telmisartan (40mg) + Amlodipine (5mg)")
+    azithral = _entry("Azithral 500 Tablet", "Azithromycin (500mg)")
+    azithral_a = _entry("Azithral-A 500 Tablet SR", "Azithromycin (500mg) + Ambroxol (75mg)")
+    dolo = _entry("Dolo 650 Tablet", "Paracetamol (650mg)")
+    dool = _entry("Dool 500mg Tablet", "Ornidazole (500mg)")
+    crocin = _entry("Crocin 1000mg Tablet", "Paracetamol (1000mg)")
+    corcin = _entry("Corcin 500mg Injection", "Amikacin (500mg)")
+
+    lexicon = {
+        "telma 40": telma,
+        "telmi a 40mg 5mg": telmi_a,
+        "azithral 500": azithral,
+        "azithral a 500": azithral_a,
+        "dolo 650": dolo,
+        "dool 500mg": dool,
+        "crocin 1000mg": crocin,
+        "corcin 500mg": corcin,
+    }
+    index_path = tmp_path / "lasa_specificity.sqlite"
+    write_index(index_path, lexicon, "test-fp")
+    index = RequiredLexiconIndex(index_path)
+
+    # Combo/superset extensions sharing the brand root are not LASA hazards.
+    assert check_lasa_risk("Telma", "Telmisartan (40mg)", matched_alias="telma 40", match_method="fuzzy_ocr", index=index)["lasa_risk"] is False
+    assert check_lasa_risk("Azithral", "Azithromycin (500mg)", matched_alias="azithral 500", match_method="exact", index=index)["lasa_risk"] is False
+    assert check_lasa_risk("Dolo", "Paracetamol (650mg)", matched_alias="dolo 650", match_method="exact", index=index)["lasa_risk"] is False
+    assert check_lasa_risk("Crocin", "Paracetamol (1000mg)", matched_alias="crocin 1000mg", match_method="exact", index=index)["lasa_risk"] is False
+
+
+def test_real_lexicon_staples_clear_while_true_lasa_pairs_fire():
+    staples = structure_medications(
+        "Tab Dolo 650 mg 1-0-1 5 days\n"
+        "Tab Crocin 500 mg SOS 3 days\n"
+        "Tab Telma 40 mg OD 30 days\n"
+        "Tab Azithral 500 mg OD 3 days"
+    )
+    assert [m["name"] for m in staples["medications"]] == ["Dolo", "Crocin", "Telma", "Azithral"]
+    assert all(m["lasa_risk"] is False for m in staples["medications"])
+
+    true_lasa = structure_medications(
+        "Tab Lasix 40 mg OD 7 days\n"
+        "Tab Losar 50 mg OD 30 days\n"
+        "Tab Atarax 25 mg HS 5 days\n"
+        "Tab Ativan 2 mg HS 5 days\n"
+        "Cap Celebrex 200 mg BD 5 days\n"
+        "Tab Celexa 10 mg OD 14 days"
+    )
+    assert len(true_lasa["medications"]) == 6
+    assert all(m["lasa_risk"] is True for m in true_lasa["medications"])
+
+    more_lasa = structure_medications(
+        "Cap Metolar XR 25 mg OD 30 days\n"
+        "Tab Metrogyl 400 mg TID 5 days\n"
+        "Tab Lamictal 25 mg OD 14 days\n"
+        "Tab Taxim-O 200 mg BD 5 days\n"
+        "Tab Amaryl 2 mg OD 30 days"
+    )
+    assert len(more_lasa["medications"]) == 5
+    assert all(m["lasa_risk"] is True for m in more_lasa["medications"])

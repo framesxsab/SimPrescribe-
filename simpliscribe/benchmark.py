@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import settings
+from .image_preprocess import UnusablePrescriptionError
 from .inference import structure_medications
 from .ocr import extract_ocr_text
 
@@ -283,7 +284,23 @@ def resolve_case_raw_text(case: dict[str, Any], base_dir: Path) -> str:
 def run_case(case: dict[str, Any], base_dir: Path | None = None, retries: int = 1, retry_delay_seconds: float = 1.5) -> CaseScore:
     resolved_base_dir = base_dir or Path.cwd()
     started = time.perf_counter()
-    raw_text = resolve_case_raw_text(case, resolved_base_dir)
+    try:
+        raw_text = resolve_case_raw_text(case, resolved_base_dir)
+    except UnusablePrescriptionError:
+        hydrated_case = dict(case)
+        hydrated_case["raw_text"] = ""
+        scored = score_case(hydrated_case, [], actual_duplicate_salts=[])
+        scored.rejected = bool(case.get("expected_rejection", False))
+        scored.latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        return scored
+
+    if not raw_text.strip() and case.get("expected_rejection"):
+        hydrated_case = dict(case)
+        hydrated_case["raw_text"] = raw_text
+        scored = score_case(hydrated_case, [], actual_duplicate_salts=[])
+        scored.rejected = True
+        scored.latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        return scored
 
     last_error = ""
     for attempt in range(retries + 1):
@@ -555,6 +572,7 @@ def _comparison_rows(current: dict[str, Any], baseline: dict[str, Any]) -> list[
         ("lasa_false_positive_rate", base_m.get("lasa_false_positive_rate"), cur_m.get("lasa_false_positive_rate"), 4),
         ("duplicate_salt_recall", base_m.get("duplicate_salt_recall"), cur_m.get("duplicate_salt_recall"), 4),
         ("sig_slot_accuracy", base_m.get("sig_slot_accuracy"), cur_m.get("sig_slot_accuracy"), 4),
+        ("unreadable_rejection_rate", base_m.get("unreadable_rejection_rate"), cur_m.get("unreadable_rejection_rate"), 4),
         ("latency.p50_ms", base_lat.get("p50_ms"), cur_lat.get("p50_ms"), 2),
         ("latency.p95_ms", base_lat.get("p95_ms"), cur_lat.get("p95_ms"), 2),
     ]

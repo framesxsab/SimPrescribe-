@@ -353,6 +353,7 @@ class RequiredLexiconIndex:
     def __init__(self, path: Path):
         self.path = path
         self._connections = local()
+        self._stem_count: int | None = None
 
     def _connect(self) -> sqlite3.Connection:
         connection = getattr(self._connections, "connection", None)
@@ -481,6 +482,21 @@ class RequiredLexiconIndex:
             (stem, limit),
         )
         return [(row[0], self._row(row[1:])) for row in rows]
+
+    def stem_count(self) -> int:
+        if self._stem_count is None:
+            row = self._connect().execute("SELECT COUNT(*) FROM brand_stems").fetchone()
+            self._stem_count = int(row[0]) if row else 0
+        return self._stem_count
+
+    def distinct_medicine_count_for_stem(self, stem: str) -> int:
+        if not stem:
+            return 0
+        row = self._connect().execute(
+            "SELECT COUNT(DISTINCT medicine_id) FROM aliases WHERE stem = ?",
+            (stem,),
+        ).fetchone()
+        return int(row[0]) if row else 0
 
 
 class OptionalReferenceIndex:

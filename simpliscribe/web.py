@@ -1,5 +1,7 @@
 import asyncio
 import hashlib
+import inspect
+import json
 import logging
 import re
 import shutil
@@ -12,12 +14,13 @@ from pathlib import Path
 from urllib.parse import quote
 from typing import Any
 
+import fitz
 from fastapi import HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from .config import settings
 from .inference import hydrate_medication_references, reject_conflicting_references, structure_medications
-from .ocr import extract_ocr_result, get_ocr_state, ocr_analysis_id, validate_document
+from .ocr import PDF_RENDER_SCALE, extract_ocr_result, get_ocr_state, ocr_analysis_id, validate_document
 from .reporting import build_pdf_report
 from .schemas import analysis_output_contract
 from .security import current_user, owner_id, public_user_context, require_user, verify_csrf
@@ -157,6 +160,33 @@ async def render_details(request: Request, analysis_id: str, templates) -> HTMLR
         analysis["medications"] = await asyncio.to_thread(
             hydrate_medication_references, analysis.get("medications") or []
         )
+    has_source_image = _has_accessible_source_image(analysis_id, owner)
+    ocr_lines = analysis.get("ocr_lines") or []
+    has_provenance_canvas = bool(has_source_image and ocr_lines)
+    provenance_json = ""
+    if has_provenance_canvas:
+        provenance_payload = {
+            "analysisId": analysis_id,
+            "imageWidth": analysis.get("image_width"),
+            "imageHeight": analysis.get("image_height"),
+            "ocrLines": ocr_lines,
+            "medications": [
+                {
+                    "index": idx,
+                    "name": med.get("name") or "Unknown medication",
+                    "type": med.get("type") or "Medication",
+                    "match_method": med.get("match_method") or "",
+                    "requires_review": bool(med.get("requires_review", False)),
+                    "lasa_risk": bool(med.get("lasa_risk", False)),
+                    "dosing_flags": list(med.get("dosing_flags") or []),
+                    "source_line_indices": list(med.get("source_line_indices") or []),
+                    "source_bboxes": list(med.get("source_bboxes") or []),
+                    "ocr_line_confidence": med.get("ocr_line_confidence"),
+                }
+                for idx, med in enumerate(analysis.get("medications") or [])
+            ],
+        }
+        provenance_json = json.dumps(provenance_payload).replace("<", "\\u003c")
     breadcrumbs = [
         {"href": "/", "label": "Dashboard"},
         {"href": "/history", "label": "Prescriptions"},
@@ -170,6 +200,9 @@ async def render_details(request: Request, analysis_id: str, templates) -> HTMLR
                 "analysis": analysis,
                 "app_name": settings.app_name,
                 "can_edit": can_edit,
+                "has_source_image": has_source_image,
+                "has_provenance_canvas": has_provenance_canvas,
+                "provenance_json": provenance_json,
                 "breadcrumbs": breadcrumbs,
                 **public_user_context(request),
             },
@@ -307,22 +340,50 @@ async def retry_processing(request: Request, analysis_id: str, *, allow_uploaded
                 raise ValueError("Unreadable prescription")
             record["raw_text"] = ocr_result.text
             record["ocr_confidence"] = ocr_result.confidence
-            record["ocr_lines"] = [{"text": line.text, "confidence": line.confidence} for line in ocr_result.lines]
+            record["ocr_lines"] = [
+                line.to_dict() if hasattr(line, "to_dict") else {
+                    "line_index": idx,
+                    "text": line.text,
+                    "confidence": line.confidence,
+                    "bbox": None,
+                    "polygon": [],
+                    "page_index": 0,
+                }
+                for idx, line in enumerate(ocr_result.lines)
+            ]
+            if getattr(ocr_result, "image_width", None) is not None:
+                record["image_width"] = ocr_result.image_width
+            if getattr(ocr_result, "image_height", None) is not None:
+                record["image_height"] = ocr_result.image_height
+            if getattr(ocr_result, "image_quality", None) is not None:
+                record["image_quality"] = dict(ocr_result.image_quality)
             record["processing_stage"] = "structuring"
             if not update_analysis_record(analysis_id, owner, record):
                 raise RuntimeError("Could not save OCR output")
         with timed_stage(analysis_id, "structuring_retry", settings.inference_provider):
-            parsed = await asyncio.to_thread(structure_medications, record["raw_text"])
+            if "ocr_lines" in inspect.signature(structure_medications).parameters:
+                parsed = await asyncio.to_thread(
+                    structure_medications, record["raw_text"], ocr_lines=record.get("ocr_lines")
+                )
+            else:
+                parsed = await asyncio.to_thread(structure_medications, record["raw_text"])
         medications = parsed.get("medications")
         if not isinstance(medications, list) or not medications:
             raise RuntimeError("No structured medicines")
+        pipeline_meta = {
+            **(parsed.get("pipeline") or {}),
+            "ocr_confidence": record.get("ocr_confidence"),
+            "human_review_required": True,
+        }
+        if record.get("image_quality") is not None:
+            pipeline_meta["image_quality"] = record["image_quality"]
         record.update({
             "patient_name": parsed.get("patient_name", "N/A"),
             "doctor_name": parsed.get("doctor_name", "N/A"),
             "date": parsed.get("date", "N/A"),
             "medications": medications,
             "original_medications": deepcopy(medications),
-            "pipeline": {**(parsed.get("pipeline") or {}), "ocr_confidence": record.get("ocr_confidence"), "human_review_required": True},
+            "pipeline": pipeline_meta,
             "prescription_state": "review_required",
             "processing_stage": "review_ready",
         })
@@ -343,11 +404,17 @@ async def retry_processing(request: Request, analysis_id: str, *, allow_uploaded
         record["error_code"] = "STORAGE_FAILED"
         update_analysis_record(analysis_id, owner, record)
         return JSONResponse(status_code=503, content={"analysis_id": analysis_id, "error_code": "STORAGE_FAILED"})
-    except ValueError:
+    except ValueError as exc:
         record["prescription_state"] = "processing_failed"
         record["error_code"] = "UNUSABLE_PRESCRIPTION"
+        image_quality = getattr(exc, "image_quality", None)
+        if isinstance(image_quality, dict):
+            record["image_quality"] = image_quality
         update_analysis_record(analysis_id, owner, record)
-        return JSONResponse(status_code=422, content={"analysis_id": analysis_id, "error_code": "UNUSABLE_PRESCRIPTION"})
+        payload: dict[str, Any] = {"analysis_id": analysis_id, "error_code": "UNUSABLE_PRESCRIPTION"}
+        if isinstance(image_quality, dict):
+            payload["image_quality"] = image_quality
+        return JSONResponse(status_code=422, content=payload)
     except Exception:
         record["prescription_state"] = "processing_failed"
         record["error_code"] = "STRUCTURING_FAILED" if record.get("raw_text") else "OCR_FAILED"
@@ -416,7 +483,34 @@ async def review_analysis(request: Request, analysis_id: str, payload: dict[str,
     }
 
 
-async def prescription_source(request: Request, analysis_id: str) -> FileResponse:
+_SAFE_IMAGE_MEDIA_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+
+
+def _is_source_expired(source: dict[str, Any]) -> bool:
+    expires_at = source["expires_at"]
+    if isinstance(expires_at, str):
+        expires_at = datetime.fromisoformat(expires_at)
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    return expires_at <= datetime.now(timezone.utc)
+
+
+def _has_accessible_source_image(analysis_id: str, owner: str) -> bool:
+    source = get_prescription_file(analysis_id)
+    if not source or _is_source_expired(source):
+        return False
+    if settings.authentication_enabled and source["owner_id"] != owner:
+        return False
+    path = (settings.prescription_storage_dir / source["storage_name"]).resolve()
+    return path.parent == settings.prescription_storage_dir.resolve() and path.is_file()
+
+
+def _resolve_authorized_source(request: Request, analysis_id: str) -> tuple[dict[str, Any], dict[str, Any], Path]:
     user = current_user(request)
     if user is None:
         if not settings.authentication_enabled:
@@ -424,14 +518,7 @@ async def prescription_source(request: Request, analysis_id: str) -> FileRespons
         else:
             raise HTTPException(status_code=401, detail="Authentication required.")
     source = get_prescription_file(analysis_id)
-    if not source:
-        raise HTTPException(status_code=404, detail="Prescription source not found or expired.")
-    expires_at = source["expires_at"]
-    if isinstance(expires_at, str):
-        expires_at = datetime.fromisoformat(expires_at)
-    if expires_at.tzinfo is None:
-        expires_at = expires_at.replace(tzinfo=timezone.utc)
-    if expires_at <= datetime.now(timezone.utc):
+    if not source or _is_source_expired(source):
         raise HTTPException(status_code=404, detail="Prescription source not found or expired.")
     allowed = (not settings.authentication_enabled) or source["owner_id"] == user["id"]
     if not allowed:
@@ -439,12 +526,45 @@ async def prescription_source(request: Request, analysis_id: str) -> FileRespons
     path = (settings.prescription_storage_dir / source["storage_name"]).resolve()
     if path.parent != settings.prescription_storage_dir.resolve() or not path.is_file():
         raise HTTPException(status_code=404, detail="Prescription source not found or expired.")
+    return user, source, path
+
+
+async def prescription_source(request: Request, analysis_id: str) -> FileResponse:
+    user, source, path = _resolve_authorized_source(request, analysis_id)
     append_audit_event(str(uuid.uuid4()), user["id"], "prescription_source_viewed", analysis_id)
     return FileResponse(
         path,
         media_type=source["content_type"],
         filename=source["original_name"],
-        headers={"Cache-Control": "no-store"},
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+async def prescription_source_image(request: Request, analysis_id: str) -> Response:
+    user, source, path = _resolve_authorized_source(request, analysis_id)
+    suffix = path.suffix.lower()
+    if suffix == ".pdf" or str(source.get("content_type") or "").lower() == "application/pdf":
+        with fitz.open(path) as document:
+            if document.page_count == 0:
+                raise HTTPException(status_code=404, detail="Prescription source has no pages.")
+            page = document.load_page(0)
+            pixmap = page.get_pixmap(matrix=fitz.Matrix(PDF_RENDER_SCALE, PDF_RENDER_SCALE), alpha=False)
+            png_bytes = pixmap.tobytes("png")
+        append_audit_event(str(uuid.uuid4()), user["id"], "prescription_source_image_viewed", analysis_id)
+        return Response(
+            content=png_bytes,
+            media_type="image/png",
+            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+        )
+
+    safe_media_type = _SAFE_IMAGE_MEDIA_TYPES.get(suffix)
+    if not safe_media_type:
+        raise HTTPException(status_code=415, detail="Unsupported prescription image format.")
+    append_audit_event(str(uuid.uuid4()), user["id"], "prescription_source_image_viewed", analysis_id)
+    return FileResponse(
+        path,
+        media_type=safe_media_type,
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
     )
 
 

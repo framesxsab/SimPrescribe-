@@ -65,6 +65,45 @@ for (const [name, path] of routes) {
     await expect(page.locator("h1").first()).toBeVisible();
     console.log(name + ": visible page heading");
 
+    if (name === "review" || name === "details") {
+      const canvasPanel = page.locator("#provenance-canvas-panel");
+      await expect(canvasPanel).toBeVisible();
+      const sourceImg = page.locator("#bbox-source-img");
+      await expect(sourceImg).toBeVisible();
+      await expect.poll(async () => sourceImg.evaluate((el) => el.complete && el.naturalWidth > 0)).toBe(true);
+
+      const medBoxes = page.locator(".bbox-med-box");
+      const expectedBoxCount = name === "review" ? 2 : 1;
+      await expect(medBoxes).toHaveCount(expectedBoxCount);
+
+      // Box-to-card/row highlight sync via click and keyboard Enter.
+      await medBoxes.first().click();
+      await expect(medBoxes.first()).toHaveAttribute("data-active", "true");
+      await expect(page.locator('tr[data-med-index="0"]')).toHaveAttribute("data-active", "true");
+      await expect(page.locator('fieldset[data-medication-index="0"]')).toHaveAttribute("data-active", "true");
+
+      if (name === "review") {
+        await medBoxes.nth(1).focus();
+        await page.keyboard.press("Enter");
+        await expect(medBoxes.nth(1)).toHaveAttribute("data-active", "true");
+        await expect(page.locator('tr[data-med-index="1"]')).toHaveAttribute("data-active", "true");
+        await expect(page.locator('fieldset[data-medication-index="1"]')).toHaveAttribute("data-active", "true");
+
+        // Row-to-box sync on focus/hover.
+        await page.locator('tr[data-med-index="0"]').focus();
+        await expect(medBoxes.first()).toHaveAttribute("data-active", "true");
+      }
+
+      // Zoom & Toggle All OCR Lines controls.
+      await page.locator("#bbox-zoom-in").click();
+      await expect(page.locator("#bbox-zoom-level")).toHaveText("125%");
+      await page.locator("#bbox-zoom-reset").click();
+      await expect(page.locator("#bbox-zoom-level")).toHaveText("100%");
+      await page.locator("#bbox-toggle-ocr").click();
+      await expect(page.locator("#bbox-toggle-ocr")).toHaveAttribute("aria-pressed", "true");
+      await expect(page.locator(".bbox-ocr-layer")).toBeVisible();
+    }
+
     if (process.env.A11Y_CSS_DIAGNOSTICS === "1" && ["dashboard", "history"].includes(name)) {
       const element = name === "dashboard"
         ? page.getByText("Your saved prescription reviews.")

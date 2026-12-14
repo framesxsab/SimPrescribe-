@@ -45,6 +45,9 @@ class MedicationItem(BaseModel):
     review_reasons: list[str] = Field(default_factory=list)
     sig: CompiledSig | None = None
     dosing_flags: list[str] = Field(default_factory=list)
+    source_line_indices: list[int] = Field(default_factory=list)
+    source_bboxes: list[list[float]] = Field(default_factory=list)
+    ocr_line_confidence: float | None = None
 
 
 class LiveResponse(BaseModel):
@@ -115,6 +118,7 @@ def build_pipeline_metadata(
     error_code: str | None = None,
     duplicate_salts: list[str] | None = None,
     duplicate_salt_warnings: list[dict[str, Any]] | None = None,
+    image_quality: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     pipeline: dict[str, Any] = {
         "requested_provider": requested_provider,
@@ -130,6 +134,8 @@ def build_pipeline_metadata(
         pipeline["duplicate_salts"] = list(duplicate_salts)
     if duplicate_salt_warnings:
         pipeline["duplicate_salt_warnings"] = list(duplicate_salt_warnings)
+    if image_quality is not None:
+        pipeline["image_quality"] = dict(image_quality)
     return pipeline
 
 
