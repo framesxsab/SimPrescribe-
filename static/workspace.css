@@ -1,6 +1,8 @@
 body { font-family: Inter, sans-serif; }
 .text-primary { color: #0f766e; }
 .bg-primary { background-color: #0f766e; }
+.bg-teal-700 { background-color: #0f766e; }
+.bg-slate-900 { background-color: #0f172a; }
 .text-white { color: #fff; }
 .hover\:text-primary:hover { color: #0f766e; }
 .skip-link {

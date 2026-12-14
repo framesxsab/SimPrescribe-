@@ -349,9 +349,9 @@ async def retry_processing(request: Request, analysis_id: str, *, allow_uploaded
         update_analysis_record(analysis_id, owner, record)
         return JSONResponse(status_code=422, content={"analysis_id": analysis_id, "error_code": "UNUSABLE_PRESCRIPTION"})
     except Exception:
-        logger.warning("analysis_id=%s stage=%s status=error error_code=PROCESSING_FAILED", analysis_id, record["processing_stage"])
         record["prescription_state"] = "processing_failed"
-        record["error_code"] = "STRUCTURING_FAILED" if record.get("raw_text") else "UNUSABLE_PRESCRIPTION"
+        record["error_code"] = "STRUCTURING_FAILED" if record.get("raw_text") else "OCR_FAILED"
+        logger.warning("analysis_id=%s stage=%s status=error error_code=%s", analysis_id, record["processing_stage"], record["error_code"])
         try:
             update_analysis_record(analysis_id, owner, record)
         except Exception:

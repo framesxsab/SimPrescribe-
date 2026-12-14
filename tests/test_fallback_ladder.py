@@ -86,7 +86,7 @@ def test_unsupported_provider_falls_back_to_heuristic():
     assert result["medications"]
 
 
-def test_ocr_engine_failure_without_text_stays_unusable(monkeypatch):
+def test_ocr_engine_failure_returns_503_ocr_failed(monkeypatch):
     async def run_inline(func, *args, **kwargs):
         return func(*args, **kwargs)
 
@@ -101,8 +101,35 @@ def test_ocr_engine_failure_without_text_stays_unusable(monkeypatch):
     source = get_prescription_file(analysis_id)
     try:
         assert process_resp.status_code == 503
+        assert process_resp.json()["error_code"] == "OCR_FAILED"
+        saved_record = get_analysis_record(analysis_id)
+        assert saved_record["prescription_state"] == "processing_failed"
+        assert saved_record["error_code"] == "OCR_FAILED"
+    finally:
+        if source:
+            (settings.prescription_storage_dir / source["storage_name"]).unlink(missing_ok=True)
+        save_history([])
+
+
+def test_blank_ocr_result_returns_422_unusable_prescription(monkeypatch):
+    async def run_inline(func, *args, **kwargs):
+        return func(*args, **kwargs)
+
+    monkeypatch.setattr("simpliscribe.web.asyncio.to_thread", run_inline)
+    monkeypatch.setattr(
+        "simpliscribe.web.extract_ocr_result",
+        lambda _path: OCRResult("", None, (), ("No readable text was detected.",)),
+    )
+    start_resp, process_resp, _ = run_staged_analysis(client, _png_bytes(), "rx.png", csrf=csrf_for(client))
+    assert start_resp.status_code == 201
+    analysis_id = start_resp.json()["analysis_id"]
+    source = get_prescription_file(analysis_id)
+    try:
+        assert process_resp.status_code == 422
         assert process_resp.json()["error_code"] == "UNUSABLE_PRESCRIPTION"
-        assert get_analysis_record(analysis_id)["prescription_state"] == "processing_failed"
+        saved_record = get_analysis_record(analysis_id)
+        assert saved_record["prescription_state"] == "processing_failed"
+        assert saved_record["error_code"] == "UNUSABLE_PRESCRIPTION"
     finally:
         if source:
             (settings.prescription_storage_dir / source["storage_name"]).unlink(missing_ok=True)
