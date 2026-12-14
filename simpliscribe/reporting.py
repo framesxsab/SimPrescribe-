@@ -288,6 +288,25 @@ def build_pdf_report(analysis: dict[str, Any], app_name: str) -> bytes:
             note_style,
         )
     )
+    duplicate_warnings = pipeline.get("duplicate_salt_warnings") if isinstance(pipeline.get("duplicate_salt_warnings"), list) else []
+    if duplicate_warnings:
+        dup_lines = ["Duplicate active ingredient detected — verify with pharmacist/clinician."]
+        for dup in duplicate_warnings:
+            if not isinstance(dup, dict):
+                continue
+            meds_text = ", ".join(
+                f"{item.get('name', 'Unknown')} ({item.get('strength', 'N/A')})"
+                for item in (dup.get("medications") or [])
+                if isinstance(item, dict)
+            )
+            cum_text = (
+                f" | combined single-dose total {dup['cumulative_strength_mg']} mg"
+                if dup.get("cumulative_strength_mg") is not None
+                else ""
+            )
+            dup_lines.append(f"- {safe_text(dup.get('display_salt'), 'Shared ingredient')}: {meds_text}{cum_text}")
+        story.append(Spacer(1, 8))
+        story.append(paragraph("\n".join(dup_lines), warning_style))
     story.append(Spacer(1, 12))
     story.append(paragraph(f"Medication summary ({len(medications)})", title_style))
     story.append(paragraph("Read each direction beside the original prescription. Orange review boxes identify fields that need extra attention.", subheading_style))
@@ -335,6 +354,19 @@ def build_pdf_report(analysis: dict[str, Any], app_name: str) -> bytes:
         medication_card: list[Any] = [med_header, Spacer(1, 4), direction_table]
         if med.get("patient_entered"):
             medication_card.extend([Spacer(1, 4), paragraph("Patient-entered line. A pharmacist must verify it against the original prescription.", warning_style)])
+        if med.get("lasa_risk"):
+            neighbors = med.get("lasa_neighbors") if isinstance(med.get("lasa_neighbors"), list) else []
+            neighbor_text = ", ".join(
+                f"{item.get('name', '')} ({item.get('composition', '')})" if item.get("composition") else str(item.get("name", ""))
+                for item in neighbors[:2]
+                if isinstance(item, dict)
+            )
+            lasa_msg = (
+                f"Look-alike/sound-alike (LASA) risk: verify against {neighbor_text}."
+                if neighbor_text
+                else "Look-alike/sound-alike (LASA) risk: verify spelling and active ingredient against the original prescription."
+            )
+            medication_card.extend([Spacer(1, 4), paragraph(lasa_msg, warning_style)])
         if requires_review:
             review_text = " ".join(f"{position}. {reason}" for position, reason in enumerate(review_reasons, start=1)) or "Confirm this medication against the original prescription."
             medication_card.extend([Spacer(1, 4), paragraph(f"Needs review: {review_text}", warning_style)])

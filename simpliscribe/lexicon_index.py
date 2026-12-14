@@ -13,9 +13,10 @@ from typing import Any, Mapping
 from urllib.parse import quote
 
 from .config import settings
+from .entity_linker import extract_brand_stem, extract_trigrams, parse_active_salts, phonetic_key
 
-INDEX_SCHEMA_VERSION = "2"
-INDEX_BEHAVIOR_VERSION = "1"
+INDEX_SCHEMA_VERSION = "3"
+INDEX_BEHAVIOR_VERSION = "2"
 INDEX_FILENAME = "medicine_lexicon.sqlite"
 OPTIONAL_COLUMNS = (
     ("substitutes", "substitute", 5),
@@ -119,6 +120,7 @@ def write_index(
     entries: dict[Any, int] = {}
     entry_rows: list[tuple[Any, ...]] = []
     alias_rows: list[tuple[Any, ...]] = []
+    stem_best: dict[str, tuple[str, int, bool]] = {}
 
     for ordinal, (alias, entry) in enumerate(lexicon.items()):
         entry_id = entries.get(entry)
@@ -126,7 +128,30 @@ def write_index(
             entry_id = len(entries) + 1
             entries[entry] = entry_id
             entry_rows.append((entry_id, *_entry_row(entry)))
-        alias_rows.append((ordinal, alias, alias[:3], entry_id))
+        stem = extract_brand_stem(alias)
+        alias_rows.append((ordinal, alias, alias[:3], stem, entry_id))
+        if len(stem) >= 2:
+            has_comp = bool(str(getattr(entry, "composition", "") or "").strip())
+            existing = stem_best.get(stem)
+            if existing is None or (not existing[2] and has_comp):
+                stem_best[stem] = (alias, entry_id, has_comp)
+
+    # Also register single-ingredient generic salt names so bare generic prescriptions
+    # (e.g., "Tab Metformin 500 mg") link to their active ingredient composition.
+    for row in entry_rows:
+        entry_id = row[0]
+        comp = str(row[2] or "").strip()
+        if not comp:
+            continue
+        salts = parse_active_salts(comp)
+        if len(salts) == 1:
+            salt_stem = salts[0][0]
+            if len(salt_stem) >= 3 and salt_stem not in stem_best:
+                stem_best[salt_stem] = (salt_stem, entry_id, True)
+
+    stem_rows: list[tuple[Any, ...]] = []
+    for stem_id, (stem, (sample_alias, entry_id, _has_comp)) in enumerate(sorted(stem_best.items()), start=1):
+        stem_rows.append((stem_id, stem, phonetic_key(stem), sample_alias, entry_id))
 
     optional_map = optional_fields or {}
     optional_ref_count = sum(
@@ -159,9 +184,25 @@ def write_index(
                 ordinal INTEGER PRIMARY KEY,
                 alias TEXT NOT NULL UNIQUE,
                 prefix TEXT NOT NULL,
+                stem TEXT NOT NULL,
                 medicine_id INTEGER NOT NULL REFERENCES medicines(id)
             );
             CREATE INDEX aliases_prefix_ordinal ON aliases(prefix, ordinal);
+            CREATE INDEX aliases_stem_ordinal ON aliases(stem, ordinal);
+            CREATE TABLE brand_stems (
+                id INTEGER PRIMARY KEY,
+                stem TEXT NOT NULL UNIQUE,
+                phonetic_key TEXT NOT NULL,
+                sample_alias TEXT NOT NULL,
+                medicine_id INTEGER NOT NULL REFERENCES medicines(id)
+            );
+            CREATE INDEX brand_stems_phonetic ON brand_stems(phonetic_key);
+            CREATE VIRTUAL TABLE brand_stems_fts USING fts5(
+                stem,
+                content='brand_stems',
+                content_rowid='id',
+                tokenize='trigram'
+            );
             CREATE TABLE medicine_references (
                 normalized_name TEXT PRIMARY KEY,
                 display_name TEXT NOT NULL,
@@ -177,9 +218,14 @@ def write_index(
             entry_rows,
         )
         connection.executemany(
-            "INSERT INTO aliases VALUES (?, ?, ?, ?)",
+            "INSERT INTO aliases VALUES (?, ?, ?, ?, ?)",
             alias_rows,
         )
+        connection.executemany(
+            "INSERT INTO brand_stems VALUES (?, ?, ?, ?, ?)",
+            stem_rows,
+        )
+        connection.execute("INSERT INTO brand_stems_fts(brand_stems_fts) VALUES('rebuild')")
         connection.executemany(
             "INSERT INTO medicine_references VALUES (?, ?, ?, ?, ?, ?)",
             (
@@ -199,6 +245,7 @@ def write_index(
             "behavior_version": INDEX_BEHAVIOR_VERSION,
             "source_fingerprint": fingerprint,
             "alias_count": str(len(alias_rows)),
+            "stem_count": str(len(stem_rows)),
             "entry_count": str(len(entry_rows)),
             "optional_source_rows": str(optional_source_rows),
             "optional_medicine_count": str(len(optional_map)),
@@ -286,9 +333,14 @@ def is_current(path: Path | None = None, source_datasets: tuple[Path, ...] | Non
                 row[1]
                 for row in connection.execute("PRAGMA table_info(medicine_references)")
             }
+            tables = {
+                row[0]
+                for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            }
         return (
             source_sigs == tuple(_stat_signature(p) for p in datasets)
             and ref_columns == _OPTIONAL_COLUMNS_SCHEMA
+            and {"brand_stems", "brand_stems_fts"}.issubset(tables)
             and metadata.get("schema_version") == INDEX_SCHEMA_VERSION
             and metadata.get("behavior_version") == INDEX_BEHAVIOR_VERSION
             and metadata.get("source_fingerprint") == source_fingerprint(datasets)
@@ -336,6 +388,21 @@ class RequiredLexiconIndex:
         ).fetchone()
         return self._row(row) if row else None
 
+    def exact_stem(self, stem: str) -> dict[str, Any] | None:
+        if not stem:
+            return None
+        row = self._connect().execute(
+            """
+            SELECT m.name, m.composition, m.category, m.dosage_form, m.manufacturer,
+                   m.pack_size, m.therapeutic_class, m.chemical_class, m.action_class,
+                   m.sources_json
+            FROM brand_stems b JOIN medicines m ON m.id = b.medicine_id
+            WHERE b.stem = ?
+            """,
+            (stem,),
+        ).fetchone()
+        return self._row(row) if row else None
+
     def prefix(self, prefix: str) -> list[tuple[str, dict[str, Any]]]:
         rows = self._connect().execute(
             """
@@ -346,6 +413,72 @@ class RequiredLexiconIndex:
             WHERE a.prefix = ? ORDER BY a.ordinal
             """,
             (prefix,),
+        )
+        return [(row[0], self._row(row[1:])) for row in rows]
+
+    def search_trigrams(self, queries: list[str], limit: int = 60) -> list[tuple[str, dict[str, Any]]]:
+        grams: list[str] = []
+        for query in queries:
+            for gram in extract_trigrams(query):
+                if gram not in grams:
+                    grams.append(gram)
+                    if len(grams) >= 14:
+                        break
+            if len(grams) >= 14:
+                break
+        if not grams:
+            return []
+        match_expr = " OR ".join('"' + gram.replace('"', '""') + '"' for gram in grams)
+        try:
+            rows = self._connect().execute(
+                """
+                SELECT b.stem, m.name, m.composition, m.category, m.dosage_form,
+                       m.manufacturer, m.pack_size, m.therapeutic_class,
+                       m.chemical_class, m.action_class, m.sources_json
+                FROM brand_stems_fts f
+                JOIN brand_stems b ON b.id = f.rowid
+                JOIN medicines m ON m.id = b.medicine_id
+                WHERE brand_stems_fts MATCH ?
+                ORDER BY bm25(brand_stems_fts), b.id
+                LIMIT ?
+                """,
+                (match_expr, limit),
+            )
+            return [(row[0], self._row(row[1:])) for row in rows]
+        except sqlite3.OperationalError:
+            return []
+
+    def search_phonetic(self, key: str, limit: int = 40) -> list[tuple[str, dict[str, Any]]]:
+        if not key:
+            return []
+        rows = self._connect().execute(
+            """
+            SELECT b.stem, m.name, m.composition, m.category, m.dosage_form,
+                   m.manufacturer, m.pack_size, m.therapeutic_class,
+                   m.chemical_class, m.action_class, m.sources_json
+            FROM brand_stems b JOIN medicines m ON m.id = b.medicine_id
+            WHERE b.phonetic_key = ?
+            ORDER BY b.id
+            LIMIT ?
+            """,
+            (key, limit),
+        )
+        return [(row[0], self._row(row[1:])) for row in rows]
+
+    def variants_for_stem(self, stem: str, limit: int = 25) -> list[tuple[str, dict[str, Any]]]:
+        if not stem:
+            return []
+        rows = self._connect().execute(
+            """
+            SELECT a.alias, m.name, m.composition, m.category, m.dosage_form,
+                   m.manufacturer, m.pack_size, m.therapeutic_class,
+                   m.chemical_class, m.action_class, m.sources_json
+            FROM aliases a JOIN medicines m ON m.id = a.medicine_id
+            WHERE a.stem = ?
+            ORDER BY a.ordinal
+            LIMIT ?
+            """,
+            (stem, limit),
         )
         return [(row[0], self._row(row[1:])) for row in rows]
 

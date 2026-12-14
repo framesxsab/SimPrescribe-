@@ -36,6 +36,21 @@
         {% endif %}
       </div>
 
+      {% if pipeline.duplicate_salt_warnings %}
+      <div id="duplicate-salt-banner" role="alert" class="mb-6 rounded-2xl border border-rose-300 bg-rose-50 px-5 py-4 text-sm text-rose-900">
+        <strong>Duplicate active ingredient detected — verify with pharmacist/clinician.</strong>
+        <ul class="mt-2 list-disc space-y-1 pl-5 text-xs">
+          {% for dup in pipeline.duplicate_salt_warnings %}
+          <li>
+            <span class="font-bold">{{ dup.display_salt }}</span>
+            shared across:
+            {% for item in dup.medications %}{{ item.name }}{% if item.strength and item.strength != 'N/A' %} ({{ item.strength }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}{% if dup.cumulative_strength_mg is not none %} — combined single-dose total {{ dup.cumulative_strength_mg }} mg{% endif %}.
+          </li>
+          {% endfor %}
+        </ul>
+      </div>
+      {% endif %}
+
         <!-- Page Header -->
         <div class="mb-8 flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
             <div>
@@ -123,6 +138,14 @@
                                     <td data-label="Medicine" class="px-6 py-4 align-top">
                                         <div class="font-bold text-slate-900 text-sm">{{ med.name }}</div>
                                         <div class="text-[10px] uppercase tracking-wide font-semibold text-slate-500 mt-0.5">{{ med.type }}</div>
+                                        {% if med.match_method == 'fuzzy_ocr' and med.raw_extracted_name %}
+                                        <div class="mt-1 text-[10px] text-slate-600">OCR text: {{ med.raw_extracted_name }}</div>
+                                        {% endif %}
+                                        {% if med.lasa_risk %}
+                                        <div class="mt-1.5 inline-block rounded-md border border-amber-300 bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                                          LASA risk{% if med.lasa_neighbors %}: verify vs {% for neighbor in med.lasa_neighbors[:2] %}{{ neighbor.name }}{% if neighbor.composition %} [{{ neighbor.composition }}]{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}
+                                        </div>
+                                        {% endif %}
                                         {% if med.requires_review %}
                                         <div class="mt-1 text-[10px] font-bold uppercase tracking-wide text-amber-700">Needs review</div>
                                         {% endif %}

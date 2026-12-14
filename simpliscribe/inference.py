@@ -4,7 +4,6 @@ import logging
 import re
 from dataclasses import dataclass
 from decimal import Decimal
-from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
 from threading import Lock
@@ -13,6 +12,11 @@ from typing import Any
 import httpx
 
 from .config import settings
+from .entity_linker import (
+    check_lasa_risk,
+    detect_duplicate_salts,
+    link_medication_candidate,
+)
 from .schemas import build_pipeline_metadata, coerce_extraction_result, empty_extraction_result
 
 logger = logging.getLogger(__name__)
@@ -115,6 +119,78 @@ class MedicineMatch:
     confidence: float
     method: str
     matched_alias: str
+    matched_stem: str = ""
+
+
+_DOSING_CONTINUATION_EXTRA = {
+    "and", "or", "with", "daily", "once", "twice", "thrice",
+    "bedtime", "food", "meal", "meals", "before", "after", "only",
+}
+
+
+def _preprocess_ocr_segment(segment: str) -> str:
+    text = str(segment or "").strip()
+    text = re.sub(r"^\s*(?:\d{1,2}[.)]\s+|[-*•]+\s+)", "", text)
+    # Split glued form prefixes (e.g. TabMetformin -> Tab Metformin) and glued strengths (Metformin500mg -> Metformin 500mg).
+    text = re.sub(rf"(?i)^({FORM_PATTERN})(?=[A-Z][a-z]|[a-z]{{3,}})", r"\1 ", text)
+    text = re.sub(r"(?<=[A-Za-z])(?=\d+(?:\.\d+)?\s*(?:mg|ml|mcg|g|iu|me)\b)", " ", text, flags=re.IGNORECASE)
+
+    # Fix OCR O/o and I/l confusions inside strength tokens (e.g. 65O mg -> 650 mg, 5OO mg -> 500 mg).
+    def _fix_strength_digits(match: re.Match[str]) -> str:
+        raw_num, unit = match.group(1), match.group(2)
+        if not any(ch.isdigit() for ch in raw_num) or not any(ch in "OoIl" for ch in raw_num):
+            return match.group(0)
+        fixed = raw_num.replace("O", "0").replace("o", "0").replace("I", "1").replace("l", "1")
+        return f"{fixed} {unit}"
+
+    text = re.sub(r"\b([0-9OoIl]{1,4})\s*(mg|ml|mcg|g|me)\b", _fix_strength_digits, text, flags=re.IGNORECASE)
+
+    # Fix OCR confusions inside 0-1-0 timing patterns (e.g. l-0-1 -> 1-0-1).
+    def _fix_timing(match: re.Match[str]) -> str:
+        table = str.maketrans("OoIl", "0011")
+        return f"{match.group(1).translate(table)}-{match.group(2).translate(table)}-{match.group(3).translate(table)}"
+
+    text = re.sub(r"\b([01OoIl])-([01OoIl])-([01OoIl])\b", _fix_timing, text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _is_dosing_continuation(segment: str) -> bool:
+    cleaned = _preprocess_ocr_segment(segment)
+    if not cleaned:
+        return False
+    tokens = re.split(r"\s+", cleaned.lower())
+    allowed = STOP_TOKENS | set(FORM_MAP) | _DOSING_CONTINUATION_EXTRA
+    has_dosing_signal = False
+    for token in tokens:
+        norm = normalize_text(token)
+        if not norm:
+            continue
+        if norm in allowed or re.fullmatch(r"\d+(?:d|w|day|days|week|weeks)?", norm) or re.fullmatch(r"[01]-[01]-[01]", token):
+            if norm in STOP_TOKENS or re.fullmatch(r"[01]-[01]-[01]", token):
+                has_dosing_signal = True
+            continue
+        return False
+    return has_dosing_signal
+
+
+def _is_junk_line(segment: str) -> bool:
+    cleaned = _preprocess_ocr_segment(segment)
+    if not cleaned:
+        return True
+    if re.search(
+        r"(?i)\b(?:opd|ipd|uhid|mrn|token|counter|gst|gstin|bill\s*no|consultation\s*fee|hba1c|fbs|ppbs|rbs|cbc|lft|kft|lipid\s*profile|mmhg|mg/dl|spo2|investigations?|steam\s+inhalation|gargles?|oral\s+fluids|voice\s+rest|helpline|referred\s+from|allergies|medico-legal|digitally\s+signed|not\s+valid)\b",
+        cleaned,
+    ):
+        return True
+    if re.search(r"(?i)^(?:gm\s+or\s+ml|lot\s+no)\b", cleaned):
+        return True
+    if re.search(r"(?i)(?:^|[\s.])dr\.[a-z]", cleaned):
+        return True
+    if re.search(r"(?i)^(?:bp|pr|hr|rr|temp|wt|ht)\s*[:=]", cleaned):
+        return True
+    if re.search(r"(?i)^(?:review|follow\s*up)\s+(?:with|after)\b", cleaned):
+        return True
+    return False
 
 
 def normalize_text(value: str) -> str:
@@ -141,14 +217,27 @@ def canonicalize_medicine_name(value: str) -> str:
 
 
 def extract_candidate_name(segment: str) -> str:
+    cleaned_segment = _preprocess_ocr_segment(segment)
     tokens: list[str] = []
-    for token in re.split(r"\s+", segment):
+    for token in re.split(r"\s+", cleaned_segment):
         normalized = normalize_text(token)
         if not normalized:
             continue
-        if normalized in FORM_MAP or normalized in STOP_TOKENS:
+        if normalized in FORM_MAP or normalized in STOP_TOKENS or normalized in {"mg", "ml", "mcg", "g", "me", "iu"}:
+            if tokens and normalized in {"mg", "ml", "mcg", "g", "me", "iu"}:
+                break
             continue
-        if re.fullmatch(r"\d+(?:mg|ml|mcg|g|me)?", normalized):
+        if re.fullmatch(r"\d+/\d+", token.strip()):
+            num_a, num_b = token.strip().split("/", 1)
+            if tokens and (int(num_a) >= 10 or int(num_b) >= 10):
+                tokens.append(token)
+                if len(tokens) == 3:
+                    break
+                continue
+            if tokens:
+                break
+            continue
+        if re.fullmatch(r"\d+(?:mg|ml|mcg|g|me|d|w|day|days|week|weeks)?", normalized):
             break
         if re.fullmatch(r"[01]-[01]-[01]", normalized):
             break
@@ -159,7 +248,7 @@ def extract_candidate_name(segment: str) -> str:
 
 
 def build_match_candidates(value: str) -> list[str]:
-    normalized = normalize_text(value)
+    normalized = normalize_text(_preprocess_ocr_segment(value))
     if not normalized:
         return []
 
@@ -168,7 +257,8 @@ def build_match_candidates(value: str) -> list[str]:
         for token in normalized.split()
         if token not in FORM_MAP
         and token not in STOP_TOKENS
-        and not re.fullmatch(r"\d+(?:mg|ml|mcg|g|me)?", token)
+        and token not in {"mg", "ml", "mcg", "g", "me", "iu"}
+        and not re.fullmatch(r"\d+(?:mg|ml|mcg|g|me|d|w|day|days|week|weeks)?", token)
         and not re.fullmatch(r"[01]-[01]-[01]", token)
     ]
     if not tokens:
@@ -480,34 +570,44 @@ def _entry_from_index_row(row: dict[str, Any]) -> MedicineEntry:
     )
 
 
-def _find_medicine_match_from_index(segment: str, index) -> MedicineMatch | None:
+def _find_medicine_match_from_index(
+    segment: str,
+    index,
+    *,
+    dosage: str = "",
+    dosage_form: str = "",
+) -> MedicineMatch | None:
     candidates = build_match_candidates(segment)
     if not candidates:
         return None
-    for candidate in candidates:
-        row = index.exact(candidate)
-        if row is not None:
-            return MedicineMatch(_entry_from_index_row(row), 1.0, "exact", candidate)
-    best_entry: MedicineEntry | None = None
-    best_score = 0.0
-    best_alias = ""
-    for candidate in candidates:
-        prefix = candidate[:3] if len(candidate) >= 3 else candidate
-        for alias, row in index.prefix(prefix):
-            score = SequenceMatcher(None, candidate, alias).ratio()
-            if score > best_score:
-                best_score = score
-                best_entry = _entry_from_index_row(row)
-                best_alias = alias
-    if best_entry is not None and best_score >= 0.92:
-        return MedicineMatch(best_entry, best_score, "fuzzy", best_alias)
-    return None
+    linked = link_medication_candidate(
+        candidates,
+        dosage=dosage,
+        dosage_form=dosage_form,
+        index=index,
+    )
+    if linked is None:
+        return None
+    return MedicineMatch(
+        _entry_from_index_row(linked["entry_data"]),
+        float(linked["confidence"]),
+        str(linked["method"]),
+        str(linked["matched_alias"]),
+        str(linked.get("matched_stem") or ""),
+    )
 
 
-def find_medicine_match(segment: str) -> MedicineMatch | None:
+def find_medicine_match(
+    segment: str,
+    *,
+    dosage: str = "",
+    dosage_form: str = "",
+) -> MedicineMatch | None:
+    if _is_junk_line(segment):
+        return None
     persistent_index = load_persistent_lexicon_index()
     if persistent_index is not None:
-        return _find_medicine_match_from_index(segment, persistent_index)
+        return _find_medicine_match_from_index(segment, persistent_index, dosage=dosage, dosage_form=dosage_form)
     lexicon = load_medicine_lexicon()
     if not lexicon:
         return None
@@ -516,29 +616,21 @@ def find_medicine_match(segment: str) -> MedicineMatch | None:
     if not candidates:
         return None
 
-    # Fast exact match first
-    for candidate in candidates:
-        if candidate in lexicon:
-            return MedicineMatch(lexicon[candidate], 1.0, "exact", candidate)
-
-    # Prefix-based fuzzy match: only compare against aliases that share
-    # the same first 3 characters to avoid brute-force O(n) scan
-    best_entry: MedicineEntry | None = None
-    best_score = 0.0
-    best_alias = ""
-    for candidate in candidates:
-        prefix = candidate[:3] if len(candidate) >= 3 else candidate
-        for alias in medicine_prefix_index().get(prefix, ()):
-            entry = lexicon[alias]
-            score = SequenceMatcher(None, candidate, alias).ratio()
-            if score > best_score:
-                best_score = score
-                best_entry = entry
-                best_alias = alias
-
-    if best_entry is not None and best_score >= 0.92:
-        return MedicineMatch(best_entry, best_score, "fuzzy", best_alias)
-    return None
+    linked = link_medication_candidate(
+        candidates,
+        dosage=dosage,
+        dosage_form=dosage_form,
+        lexicon=lexicon,
+    )
+    if linked is None:
+        return None
+    return MedicineMatch(
+        linked["entry"],
+        float(linked["confidence"]),
+        str(linked["method"]),
+        str(linked["matched_alias"]),
+        str(linked.get("matched_stem") or ""),
+    )
 
 
 def find_best_medicine_match(segment: str) -> MedicineEntry | None:
@@ -572,14 +664,18 @@ def extract_form(segment: str) -> str:
 
 
 def extract_dosage(segment: str, form: str) -> str:
-    match = re.search(r"\b\d+(?:\.\d+)?\s?(?:mg|ml|mcg|g|me)\b", segment, flags=re.IGNORECASE)
+    cleaned = _preprocess_ocr_segment(segment)
+    match = re.search(r"\b\d+(?:\.\d+)?\s?(?:mg|ml|mcg|g|me)\b", cleaned, flags=re.IGNORECASE)
     if match:
         value = match.group(0).replace("  ", " ")
         return re.sub(r"(?i)me$", "mg", value)
 
-    bare_strength = re.search(r"\b(\d{2,4})\b", segment)
+    # Avoid misreading duration numbers ("30 days") or list numbers as bare mg strengths.
+    without_durations = re.sub(r"\b\d+\s*(?:d|day|days|w|week|weeks)\b", " ", cleaned, flags=re.IGNORECASE)
+    bare_strength = re.search(r"\b(\d{1,4})\b", without_durations)
     if bare_strength and form.lower() in {"tablet", "capsule"}:
-        return f"{bare_strength.group(1)} mg"
+        if not re.search(r"\b\d+/\d+\b", cleaned) or int(bare_strength.group(1)) >= 10:
+            return f"{bare_strength.group(1)} mg"
     return "N/A"
 
 
@@ -595,7 +691,7 @@ def extract_duration(segment: str) -> str:
 
 
 def extract_frequency(segment: str) -> str:
-    lower_segment = segment.lower()
+    lower_segment = _preprocess_ocr_segment(segment).lower()
 
     # Natural language patterns (check before shorthand map to catch "thrice a day" etc.)
     natural_patterns = [
@@ -642,12 +738,23 @@ def extract_frequency(segment: str) -> str:
             "0-1-1": "twice daily",
             "1-1-1": "three times daily",
         }
-        return timing_map.get(pattern, "Refer to prescription")
+        base_timing = timing_map.get(pattern, "Refer to prescription")
+        if base_timing != "Refer to prescription":
+            if re.search(r"\bafter\s+(food|meal|meals|eating)\b|\bpc\b", lower_segment):
+                return f"{base_timing} after food"
+            if re.search(r"\bbefore\s+(food|meal|meals|eating)\b|\bac\b", lower_segment):
+                return f"{base_timing} before food"
+        return base_timing
 
     return "Refer to prescription"
 
 
-def derive_name(segment: str, entry: MedicineEntry | None) -> str:
+def derive_name(segment: str, entry: MedicineEntry | None, match: MedicineMatch | None = None) -> str:
+    if match is not None and match.method == "fuzzy_ocr":
+        if match.matched_stem:
+            return title_case(match.matched_stem)
+        if entry is not None:
+            return canonicalize_medicine_name(entry.name)
     derived_name = extract_candidate_name(segment)
     if derived_name != "Unknown medication":
         return derived_name
@@ -874,6 +981,7 @@ def build_medication_record(
     entry: MedicineEntry | None,
     match: MedicineMatch | None = None,
     include_optional: bool = True,
+    raw_extracted_name: str = "",
 ) -> dict[str, Any]:
     resolved_category = category.strip() or "General"
     if resolved_category.lower() == "general" and entry and entry.category:
@@ -884,26 +992,51 @@ def build_medication_record(
     normalized_duration = normalize_duration_value(duration)
     normalized_dosage = normalize_dosage_value(dosage, normalized_type)
 
+    match_method = match.method if match is not None else ("exact" if entry is not None else "unmatched")
+    match_score = round(float(match.confidence), 4) if match is not None else (1.0 if entry is not None else 0.0)
+    raw_name = (raw_extracted_name or name).strip() or "Unknown medication"
+
     payload = {
         "name": name.strip() or "Unknown medication",
+        "raw_extracted_name": raw_name,
+        "match_method": match_method,
+        "match_score": match_score,
         "category": resolved_category,
         "type": normalized_type,
         "dosage": normalized_dosage,
         "frequency": normalized_frequency,
         "duration": normalized_duration,
         "insight": insight.strip() or DEFAULT_INSIGHT,
+        "lasa_risk": False,
+        "lasa_neighbors": [],
     }
     review_reasons: list[str] = []
     if payload["name"] == "Unknown medication" or entry is None:
         review_reasons.append("Medicine name was not confirmed against the reference datasets.")
-    elif match and match.method == "fuzzy":
-        review_reasons.append("Medicine name was fuzzy-matched and must be confirmed.")
+    elif match_method != "exact":
+        review_reasons.append("Medicine name was fuzzy-matched from OCR text and must be confirmed.")
     for field in ("dosage", "duration"):
         if payload[field] == "N/A":
             review_reasons.append(f"{field.title()} was not captured.")
     if payload["frequency"] == "Refer to prescription":
         review_reasons.append("Frequency was not captured.")
-    payload["requires_review"] = bool(review_reasons)
+
+    if entry is not None:
+        persistent_index = load_persistent_lexicon_index()
+        lasa_info = check_lasa_risk(
+            payload["name"],
+            entry.composition,
+            matched_alias=match.matched_alias if match is not None else "",
+            index=persistent_index,
+            lexicon=None if persistent_index is not None else load_medicine_lexicon(),
+        )
+        if lasa_info["lasa_risk"]:
+            payload["lasa_risk"] = True
+            payload["lasa_neighbors"] = lasa_info["lasa_neighbors"]
+            top_neighbors = ", ".join(item["name"] for item in lasa_info["lasa_neighbors"][:2])
+            review_reasons.append(f"Look-alike/sound-alike (LASA) risk: verify against {top_neighbors}.")
+
+    payload["requires_review"] = bool(review_reasons) or match_method != "exact"
     payload["review_reasons"] = review_reasons
     payload.update(dataset_payload(entry, match, include_optional=include_optional))
     reject_conflicting_references(payload, entry)
@@ -1018,14 +1151,14 @@ def normalize_llm_json(raw_response: str) -> dict[str, Any]:
 
 
 JUNK_NAME_PATTERNS = [
-    # Clinic / hospital / institution names
-    r"(?i)\b(clinic|hospital|health\s*care|health\s*choice|medical\s*center|nursing|laboratory|labs?|pharmacy|dispensary|polyclinic)\b",
+    # Clinic / hospital / institution / billing / vitals / lab names
+    r"(?i)\b(clinic|hospital|health\s*care|health\s*choice|medical\s*center|nursing|laboratory|labs?|pharmacy|dispensary|polyclinic|opd|ipd|uhid|mrn|token|counter|gst|gstin|hba1c|fbs|ppbs|rbs|cbc|lft|kft|mmhg|spo2|investigations?|helpline)\b",
     # Doctor / patient form fields
-    r"(?i)\b(?:mr|mrs|ms|miss|dr|prof)\.?(?=\s|$)|\b(?:patient|doctor|prescri|signature|address|phone|tel|fax|email|reg\s*no|registration|mbbs|md|licence|license)\b",
+    r"(?i)\b(?:mr|mrs|ms|miss|dr|prof)\.?(?=\s|$)|\b(?:patient|doctor|prescri|signature|address|phone|tel|fax|email|reg\s*no|registration|mbbs|md|licence|license|card|bill|fee|paid|allergies|referred)\b",
     # Frequency/timing phrases misidentified as names
     r"(?i)^(once\s+a|twice\s+a|thrice\s+a|after\s+(food|meal)|before\s+(food|meal)|morning|evening|night|daily|bedtime)",
     # Generic form text
-    r"(?i)^(rx|sig|seg|sign|directions?|instructions?|date|age|sex|gender|weight|diagnosis|complaint|history|follow\s*up|next\s*visit|advice)\b",
+    r"(?i)^(rx|sig|seg|sign|directions?|instructions?|date|age|sex|gender|weight|diagnosis|complaint|history|follow\s*up|next\s*visit|advice|steam\s+inhalation|warm\s+saline|plenty\s+of)\b",
     r"(?i)^(?:gm\s+or\s+ml|lot\s+no|no)\s*[:.]?",
     # Pure numbers, single characters, or very short junk
     r"^[\d\s.,:;/\-\(\)\[\]]+$",
@@ -1061,8 +1194,8 @@ def is_junk_medication(name: str) -> bool:
         if re.search(pattern, cleaned):
             return True
 
-    # Contains brackets, slashes with letters (form field patterns)
-    if re.search(r"[/\\]", cleaned) and re.search(r"[A-Za-z].*[/\\].*[A-Za-z]", cleaned):
+    # Contains slashes between words (form field patterns like Age/Sex), but allow numeric ratios like 50/500
+    if re.search(r"[A-Za-z]+[/\\][A-Za-z]+", cleaned):
         return True
 
     return False
@@ -1199,53 +1332,82 @@ def fallback_extract(raw_text: str) -> dict[str, Any]:
         if re.fullmatch(r"\d{1,4}", segment) and index + 1 < len(raw_candidates) and re.fullmatch(r"(?i)(?:mg|ml|mcg|g|me)", raw_candidates[index + 1]):
             segment = f"{segment} {raw_candidates[index + 1]}"
             index += 1
-        if candidates and re.fullmatch(r"(?i)\d+(?:\.\d+)?\s?(?:mg|ml|mcg|g|me)", segment):
+        if candidates and (re.fullmatch(r"(?i)\d+(?:\.\d+)?\s?(?:mg|ml|mcg|g|me)", segment) or _is_dosing_continuation(segment)):
             candidates[-1] = f"{candidates[-1]} {segment}"
         else:
             candidates.append(segment)
         index += 1
     medications: list[dict[str, Any]] = []
-    for segment in candidates:
-        derived_name = extract_candidate_name(segment)
-        match = find_medicine_match(derived_name if derived_name != "Unknown medication" else segment)
-        entry = match.entry if match else None
+    matched_compositions: list[str] = []
+    for raw_segment in candidates:
+        segment = _preprocess_ocr_segment(raw_segment)
+        if _is_junk_line(segment):
+            continue
         dosage_form = extract_form(segment)
+        dosage = extract_dosage(segment, dosage_form)
+        derived_name = extract_candidate_name(segment)
+        if derived_name != "Unknown medication" and is_junk_medication(derived_name):
+            continue
+        match = find_medicine_match(
+            derived_name if derived_name != "Unknown medication" else segment,
+            dosage=dosage,
+            dosage_form=dosage_form,
+        )
+        entry = match.entry if match else None
         has_strength_or_timing = bool(
             re.search(r"\b\d+(?:\.\d+)?\s?(?:mg|ml|mcg|g|me)\b|\b[01]-[01]-[01]\b", segment, flags=re.IGNORECASE)
         )
         # Do not turn a clinician/header/noise line into a medicine requirement.
         # Unknown medicine text must carry at least one prescription signal.
         has_prescription_marker = bool(re.search(rf"(?i)\b(?:{FORM_PATTERN})\b", segment))
-        if entry is None and dosage_form == "Medication" and not has_strength_or_timing and not has_prescription_marker:
-            continue
         duration = extract_duration(segment)
         frequency = extract_frequency(segment)
-        name = derive_name(segment, entry)
+        if (
+            dosage_form == "Medication"
+            and not has_strength_or_timing
+            and not has_prescription_marker
+            and duration == "N/A"
+            and frequency == "Refer to prescription"
+            and len(derived_name) <= 4
+        ):
+            continue
+        if entry is None and dosage_form == "Medication" and not has_strength_or_timing and not has_prescription_marker:
+            continue
+        name = derive_name(segment, entry, match)
         category = entry.category.title() if entry and entry.category else "General"
         medication_type = dosage_form if dosage_form != "Medication" else "Medication"
         if entry and entry.dosage_form and dosage_form == "Medication":
             medication_type = title_case(entry.dosage_form)
-        medications.append(build_medication_record(
+        med_record = build_medication_record(
             name=name,
             category=category,
             medication_type=medication_type,
-            dosage=extract_dosage(segment, dosage_form),
+            dosage=dosage,
             frequency=frequency,
             duration=duration,
             insight=build_insight(entry, frequency, duration, dosage_form),
             entry=entry,
             match=match,
             include_optional=False,
-        ))
+            raw_extracted_name=derived_name,
+        )
+        med_record["_entry_composition"] = entry.composition if entry else ""
+        medications.append(med_record)
         if len(medications) >= 6:
             break
 
     medications = filter_junk_medications(medications)
+    matched_compositions = [str(med.pop("_entry_composition", "") or "") for med in medications]
+    duplicate_salts, duplicate_salt_warnings = detect_duplicate_salts(
+        medications, fallback_compositions=matched_compositions,
+    )
     return {
         "patient_name": "N/A",
         "doctor_name": "N/A",
         "date": "N/A",
-        "medications": medications
+        "medications": medications,
+        "duplicate_salts": duplicate_salts,
+        "duplicate_salt_warnings": duplicate_salt_warnings,
     }
 
 
@@ -1259,12 +1421,18 @@ def add_pipeline_metadata(
     error_code: str | None = None,
 ) -> dict[str, Any]:
     payload = coerce_extraction_result(result)
+    duplicate_salts = result.get("duplicate_salts") if isinstance(result, dict) else None
+    duplicate_salt_warnings = result.get("duplicate_salt_warnings") if isinstance(result, dict) else None
+    if duplicate_salts is None and payload["medications"]:
+        duplicate_salts, duplicate_salt_warnings = detect_duplicate_salts(payload["medications"])
     payload["pipeline"] = build_pipeline_metadata(
         requested_provider=requested_provider,
         used_provider=used_provider,
         warnings=warnings,
         degraded=degraded,
         error_code=error_code,
+        duplicate_salts=duplicate_salts,
+        duplicate_salt_warnings=duplicate_salt_warnings,
     )
     return payload
 

@@ -78,6 +78,8 @@ def build_pipeline_metadata(
     warnings: list[str] | None = None,
     degraded: bool = False,
     error_code: str | None = None,
+    duplicate_salts: list[str] | None = None,
+    duplicate_salt_warnings: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     pipeline: dict[str, Any] = {
         "requested_provider": requested_provider,
@@ -89,6 +91,10 @@ def build_pipeline_metadata(
         pipeline["degraded"] = True
     if error_code:
         pipeline["error_code"] = error_code
+    if duplicate_salts:
+        pipeline["duplicate_salts"] = list(duplicate_salts)
+    if duplicate_salt_warnings:
+        pipeline["duplicate_salt_warnings"] = list(duplicate_salt_warnings)
     return pipeline
 
 
