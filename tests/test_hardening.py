@@ -34,9 +34,9 @@ def test_consume_bucket_bounds_total_keys():
         main_module._MAX_BUCKETS = 4096
 
 
-def test_analyze_requires_csrf_even_without_authentication():
+def test_start_analysis_requires_csrf_even_without_authentication():
     client = TestClient(main_module.app)
-    response = client.post("/api/analyze", data={"consent": "true"}, files={"file": ("rx.png", b"x", "image/png")})
+    response = client.post("/api/analyses/start", data={"consent": "true"}, files={"file": ("rx.png", b"x", "image/png")})
     assert response.status_code == 403
 
 

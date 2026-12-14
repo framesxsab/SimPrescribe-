@@ -20,9 +20,10 @@ from simpliscribe.inference import refine_model_medications
 from simpliscribe.ocr import OCRLine, OCRResult
 from simpliscribe import ocr
 from simpliscribe.security import _oidc_configuration, oidc_user_from_claims
-from simpliscribe.storage import append_audit_event, append_history, load_history, save_history, update_analysis_record
+from simpliscribe.storage import append_audit_event, append_history, get_prescription_file, load_history, save_history, update_analysis_record
 from simpliscribe.storage import get_analysis_record
 from simpliscribe.config import Settings, settings
+from tests.helpers import run_staged_analysis
 
 
 client = TestClient(app)
@@ -471,12 +472,12 @@ def test_auditor_cannot_create_or_change_analyses():
         image_buffer = BytesIO()
         Image.new("RGB", (1, 1), "white").save(image_buffer, format="PNG")
         response = auth_client.post(
-            "/api/analyze",
+            "/api/analyses/start",
             data={"consent": "true"},
             files={"file": ("rx.png", image_buffer.getvalue(), "image/png")},
         )
         assert response.status_code == 403
-        assert response.json()["detail"] == "Reviewer role required."
+        assert response.json()["detail"] == "Patient or reviewer account required."
         assert auth_client.patch("/api/analyses/unknown/review", json={"status": "confirmed"}).status_code == 403
     finally:
         object.__setattr__(settings, "auth_required", original_required)
@@ -486,7 +487,7 @@ def test_auditor_cannot_create_or_change_analyses():
         save_history([], "auditor@example.test")
 
 
-def test_analyze_preserves_parsed_contract_and_pipeline_metadata(monkeypatch):
+def test_staged_analysis_preserves_parsed_contract_and_pipeline_metadata(monkeypatch):
     original_history = load_history()
     threaded_functions = []
 
@@ -521,44 +522,51 @@ def test_analyze_preserves_parsed_contract_and_pipeline_metadata(monkeypatch):
     image_buffer = BytesIO()
     Image.new("RGB", (1, 1), "white").save(image_buffer, format="PNG")
     image = image_buffer.getvalue()
+    analysis_id = None
     try:
-        response = client.post("/api/analyze", data={"consent": "true", "csrf": csrf_for(client)}, files={"file": ("rx.png", image, "image/png")})
-        assert response.status_code == 200
-        payload = response.json()
+        start_resp, process_resp, payload = run_staged_analysis(client, image, "rx.png", csrf=csrf_for(client))
+        assert start_resp.status_code == 201
+        analysis_id = start_resp.json()["analysis_id"]
+        assert process_resp.status_code == 200
+        assert process_resp.headers["cache-control"] == "no-store"
         assert payload["medications"] == [{"name": "Paracetamol", "requires_review": True}]
         assert payload["patient_name"] == "A Patient"
         assert payload["pipeline"]["ocr_confidence"] == 0.94
         assert payload["review_status"] == "needs_review"
-        assert response.headers["cache-control"] == "no-store"
+        assert payload["prescription_state"] == "review_required"
         assert threaded_functions == [fake_ocr, fake_structure]
     finally:
+        if analysis_id:
+            source = get_prescription_file(analysis_id)
+            if source:
+                (settings.prescription_storage_dir / source["storage_name"]).unlink(missing_ok=True)
         save_history(original_history)
 
 
-def test_analyze_rejects_spoofed_image_and_removes_upload():
+def test_start_analysis_rejects_spoofed_image_and_removes_upload():
     before = {path.name for path in settings.uploads_dir.iterdir()}
 
-    response = client.post("/api/analyze", data={"consent": "true", "csrf": csrf_for(client)}, files={"file": ("fake.png", b"not an image", "image/png")})
+    response = client.post("/api/analyses/start", data={"consent": "true", "csrf": csrf_for(client)}, files={"file": ("fake.png", b"not an image", "image/png")})
 
     assert response.status_code == 400
     assert "not a valid supported image" in response.json()["detail"]
     assert {path.name for path in settings.uploads_dir.iterdir()} == before
 
 
-def test_analyze_requires_explicit_consent():
-    response = client.post("/api/analyze", data={"csrf": csrf_for(client)}, files={"file": ("rx.png", b"not an image", "image/png")})
+def test_start_analysis_requires_explicit_consent():
+    response = client.post("/api/analyses/start", data={"csrf": csrf_for(client)}, files={"file": ("rx.png", b"not an image", "image/png")})
     assert response.status_code == 400
     assert response.json()["detail"] == "Explicit processing consent is required."
 
 
-def test_analyze_rejects_corrupt_pdf_and_unsupported_extension():
+def test_start_analysis_rejects_corrupt_pdf_and_unsupported_extension():
     from simpliscribe import main as main_module
 
     main_module._request_times.clear()
     token = csrf_for(client)
     try:
         corrupt_pdf = client.post(
-            "/api/analyze",
+            "/api/analyses/start",
             data={"consent": "true", "csrf": token},
             files={"file": ("rx.pdf", b"not a pdf", "application/pdf")},
         )
@@ -566,7 +574,7 @@ def test_analyze_rejects_corrupt_pdf_and_unsupported_extension():
         assert corrupt_pdf.json()["detail"] == "The uploaded file is not a valid PDF."
 
         unsupported = client.post(
-            "/api/analyze",
+            "/api/analyses/start",
             data={"consent": "true", "csrf": token},
             files={"file": ("rx.txt", b"Paracetamol 650 mg", "text/plain")},
         )
@@ -642,17 +650,26 @@ def test_review_endpoint_updates_owned_analysis():
         save_history(original_history)
 
 
-def test_analyze_removes_upload_when_ocr_is_unusable(monkeypatch):
+def test_staged_analysis_removes_upload_when_ocr_is_unusable(monkeypatch):
     before = {path.name for path in settings.uploads_dir.iterdir()}
     monkeypatch.setattr("simpliscribe.web.extract_ocr_result", lambda _: (_ for _ in ()).throw(ValueError("unusable")))
     image_buffer = BytesIO()
     Image.new("RGB", (2, 2), "white").save(image_buffer, format="PNG")
-
-    response = client.post("/api/analyze", data={"consent": "true", "csrf": csrf_for(client)}, files={"file": ("rx.png", image_buffer.getvalue(), "image/png")})
-
-    assert response.status_code == 422
-    assert response.json()["error_code"] == "UNUSABLE_PRESCRIPTION"
-    assert {path.name for path in settings.uploads_dir.iterdir()} == before
+    original_history = load_history()
+    analysis_id = None
+    try:
+        start_resp, process_resp, _ = run_staged_analysis(client, image_buffer.getvalue(), "rx.png", csrf=csrf_for(client))
+        assert start_resp.status_code == 201
+        analysis_id = start_resp.json()["analysis_id"]
+        assert process_resp.status_code == 422
+        assert process_resp.json()["error_code"] == "UNUSABLE_PRESCRIPTION"
+        assert {path.name for path in settings.uploads_dir.iterdir()} == before
+    finally:
+        if analysis_id:
+            source = get_prescription_file(analysis_id)
+            if source:
+                (settings.prescription_storage_dir / source["storage_name"]).unlink(missing_ok=True)
+        save_history(original_history)
 
 
 def test_fallback_extract_handles_multiline_prescriptions():

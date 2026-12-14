@@ -22,7 +22,7 @@ from .schemas import HealthResponse, InventoryRequest, LiveResponse, OrderReques
 from .security import authenticate, authenticate_oidc_callback, current_user, csrf_token, hash_password, oidc_authorization_url, owner_id, require_role, verify_csrf
 from .storage import append_audit_event, create_user, ensure_schema, get_analysis_record, get_pharmacy_by_user, get_user, get_user_by_email, load_audit_events, load_history, list_pharmacies, ping_database, purge_expired_marketplace, seed_test_pharmacies, set_pharmacy_approval
 from .ocr import get_ocr_state, warm_ocr_reader
-from .web import analyze, download_report, export_audit_csv, history_payload, patient_review_analysis, prescription_source, render_dashboard, render_details, render_history, retry_processing, review_analysis, save_patient_draft, start_analysis
+from .web import download_report, export_audit_csv, history_payload, patient_review_analysis, prescription_source, render_dashboard, render_details, render_history, retry_processing, review_analysis, save_patient_draft, start_analysis
 
 logger = logging.getLogger(__name__)
 
@@ -337,16 +337,6 @@ async def get_history(request: Request) -> dict:
 @app.get("/api/audit")
 async def get_audit(request: Request) -> dict:
     return {"events": load_audit_events(owner_id(request))}
-
-
-@app.post("/api/analyze")
-async def analyze_prescription(request: Request, file: UploadFile, consent: bool = Form(False), csrf: str | None = Form(None)):
-    key = _rate_limit_key(request)
-    now = time.monotonic()
-    if not _consume_bucket(_request_times, key, now, 60, 10):
-        return JSONResponse(status_code=429, content={"detail": "Too many analysis requests. Try again later."})
-    async with _analysis_slots:
-        return await analyze(request, file, consent, csrf)
 
 
 @app.post("/api/analyses/start")

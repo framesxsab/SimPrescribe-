@@ -9,6 +9,7 @@ from simpliscribe.inference import structure_medications
 from simpliscribe.main import app
 from simpliscribe.ocr import OCRLine, OCRResult
 from simpliscribe.storage import append_history, get_analysis_record, get_prescription_file, save_history
+from tests.helpers import run_staged_analysis
 from tests.test_app import csrf_for
 
 
@@ -94,36 +95,26 @@ def test_ocr_engine_failure_without_text_stays_unusable(monkeypatch):
 
     monkeypatch.setattr("simpliscribe.web.asyncio.to_thread", run_inline)
     monkeypatch.setattr("simpliscribe.web.extract_ocr_result", boom)
-    response = client.post(
-        "/api/analyze",
-        data={"consent": "true", "csrf": csrf_for(client)},
-        files={"file": ("rx.png", _png_bytes(), "image/png")},
-    )
-    assert response.status_code == 422
-    assert response.json()["error_code"] == "UNUSABLE_PRESCRIPTION"
+    start_resp, process_resp, _ = run_staged_analysis(client, _png_bytes(), "rx.png", csrf=csrf_for(client))
+    assert start_resp.status_code == 201
+    analysis_id = start_resp.json()["analysis_id"]
+    source = get_prescription_file(analysis_id)
+    try:
+        assert process_resp.status_code == 503
+        assert process_resp.json()["error_code"] == "UNUSABLE_PRESCRIPTION"
+        assert get_analysis_record(analysis_id)["prescription_state"] == "processing_failed"
+    finally:
+        if source:
+            (settings.prescription_storage_dir / source["storage_name"]).unlink(missing_ok=True)
+        save_history([])
 
 
-def test_storage_failure_returns_complete_unsaved_payload(monkeypatch):
-    async def run_inline(func, *args, **kwargs):
-        return func(*args, **kwargs)
-
-    monkeypatch.setattr("simpliscribe.web.asyncio.to_thread", run_inline)
-    monkeypatch.setattr(
-        "simpliscribe.web.extract_ocr_result",
-        lambda _: OCRResult("Paracetamol 650 tab od 5 days", 0.9, (OCRLine("Paracetamol 650 tab od 5 days", 0.9),), ()),
-    )
+def test_storage_failure_returns_503_storage_failed(monkeypatch):
     monkeypatch.setattr("simpliscribe.web.try_append_history", lambda *args, **kwargs: False)
-    response = client.post(
-        "/api/analyze",
-        data={"consent": "true", "csrf": csrf_for(client)},
-        files={"file": ("rx.png", _png_bytes(), "image/png")},
-    )
-    assert response.status_code == 503
-    payload = response.json()
-    assert payload["review_status"] == "needs_review"
-    assert payload["pipeline"]["error_code"] == "STORAGE_FAILED"
-    assert payload["medications"] or payload["pipeline"]["human_review_required"] is True
-    assert "analysis_id" in payload
+    start_resp, _, _ = run_staged_analysis(client, _png_bytes(), "rx.png", csrf=csrf_for(client))
+    assert start_resp.status_code == 503
+    payload = start_resp.json()
+    assert payload["error_code"] == "STORAGE_FAILED"
 
 
 def test_structuring_failure_keeps_ocr_and_retries_without_reupload(monkeypatch):
@@ -136,11 +127,10 @@ def test_structuring_failure_keeps_ocr_and_retries_without_reupload(monkeypatch)
         (OCRLine("Paracetamol 650 tab od 5 days", 0.9),), (),
     ))
     monkeypatch.setattr("simpliscribe.web.structure_medications", lambda _: (_ for _ in ()).throw(RuntimeError("parser down")))
-    response = client.post("/api/analyze", data={"consent": "true", "csrf": csrf_for(client)},
-                           files={"file": ("rx.png", _png_bytes(), "image/png")})
-    assert response.status_code == 503
-    analysis_id = response.json()["analysis_id"]
-    saved = get_analysis_record(analysis_id)
+    start_resp, process_resp, saved = run_staged_analysis(client, _png_bytes(), "rx.png", csrf=csrf_for(client))
+    assert start_resp.status_code == 201
+    assert process_resp.status_code == 503
+    analysis_id = start_resp.json()["analysis_id"]
     source = get_prescription_file(analysis_id)
     try:
         assert saved["prescription_state"] == "processing_failed"
