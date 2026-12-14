@@ -4,6 +4,17 @@ This changelog records user-visible release changes. Dates use ISO 8601.
 
 ## [Unreleased]
 
+### Removed
+
+- Removed the pharmacy marketplace MVP, patient/pharmacy registration, orders/inventory, OIDC, and multi-role RBAC; retained single bootstrap admin login and owner-scoped `/api/audit` (+ CSV export).
+- Removed the semantic vector cache / similarity retrieval (`retrieval.py`, `scripts/build_embeddings.py`, `vector_cache` table), off-box web/model alternatives (`alternatives.py`, `ddgs`), `huggingface` inference provider, custom `local_model_server.py`, legacy `/api/analyze` route, and Parquet benchmark loader.
+- Removed runtime `ensure_schema()` bootstrap and squashed Alembic migrations into `0001_initial`.
+
+### Changed
+
+- Merged `optional_reference_index.py` into `simpliscribe/lexicon_index.py` (`data/medicine_lexicon.sqlite`) and moved source CSVs under `data/`.
+- Isolated PostgreSQL recovery runbook tests behind `@pytest.mark.ops` so default `pytest` runs without Postgres CLI binaries.
+
 ## [0.2.0-rc.1] - 2026-09-28
 
 ### Added
