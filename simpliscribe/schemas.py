@@ -48,6 +48,9 @@ class MedicationItem(BaseModel):
     source_line_indices: list[int] = Field(default_factory=list)
     source_bboxes: list[list[float]] = Field(default_factory=list)
     ocr_line_confidence: float | None = None
+    consensus_status: str = "single_engine"
+    consensus_diff: dict[str, dict[str, str]] = Field(default_factory=dict)
+    consensus_sources: list[str] = Field(default_factory=lambda: ["ocr"])
 
 
 class LiveResponse(BaseModel):
@@ -119,6 +122,7 @@ def build_pipeline_metadata(
     duplicate_salts: list[str] | None = None,
     duplicate_salt_warnings: list[dict[str, Any]] | None = None,
     image_quality: dict[str, Any] | None = None,
+    consensus: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     pipeline: dict[str, Any] = {
         "requested_provider": requested_provider,
@@ -136,6 +140,8 @@ def build_pipeline_metadata(
         pipeline["duplicate_salt_warnings"] = list(duplicate_salt_warnings)
     if image_quality is not None:
         pipeline["image_quality"] = dict(image_quality)
+    if consensus is not None:
+        pipeline["consensus"] = dict(consensus)
     return pipeline
 
 

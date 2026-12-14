@@ -60,6 +60,49 @@
     return fallback;
   }
 
+  function initConsensusResolution(root) {
+    const scope = root || document;
+    scope.querySelectorAll("[data-consensus-apply]").forEach((button) => {
+      if (button.dataset.consensusBound === "true") return;
+      button.dataset.consensusBound = "true";
+      button.addEventListener("click", () => {
+        const medIndex = button.dataset.medIndex;
+        const field = button.dataset.field;
+        const nextValue = button.dataset.value != null ? button.dataset.value : "";
+        const source = button.dataset.source || "ocr";
+        const fieldset = document.querySelector(`fieldset[data-medication-index="${medIndex}"]`);
+        if (!fieldset) return;
+        const input = fieldset.querySelector(`input[data-field="${field}"]`);
+        if (input) {
+          input.value = nextValue;
+          input.classList.add("consensus-resolved-input");
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        fieldset
+          .querySelectorAll(`[data-consensus-apply][data-field="${field}"]`)
+          .forEach((peer) => {
+            const active = peer === button;
+            peer.setAttribute("aria-pressed", active ? "true" : "false");
+            peer.classList.toggle("is-selected", active);
+          });
+        const statusNode = fieldset.querySelector(".consensus-diff-status");
+        if (statusNode) {
+          const sourceLabel = source === "vlm" ? "Vision" : "OCR";
+          statusNode.textContent = `Applied ${sourceLabel} reading for ${field}: ${nextValue}. Ready to save.`;
+        }
+      });
+    });
+  }
+
+  if (typeof document !== "undefined") {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", () => initConsensusResolution(document));
+    } else {
+      initConsensusResolution(document);
+    }
+  }
+
   global.SimpliScribeUI = {
     safeList,
     setText,
@@ -68,5 +111,6 @@
     pipelineSummary,
     showBanner,
     errorMessage,
+    initConsensusResolution,
   };
 })(window);

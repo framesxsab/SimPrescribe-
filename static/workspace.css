@@ -256,6 +256,118 @@ fieldset[data-medication-index].is-active {
   border-color: #0f766e;
   box-shadow: 0 0 0 2px rgba(15, 118, 110, 0.25);
 }
+.consensus-badge {
+  display: inline-block;
+  margin-top: 0.375rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 9999px;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.consensus-badge-agreed {
+  background: #ecfdf5;
+  color: #065f46;
+  border: 1px solid #6ee7b7;
+}
+.consensus-badge-conflict {
+  background: #fef2f2;
+  color: #991b1b;
+  border: 1px solid #fca5a5;
+}
+.consensus-badge-single {
+  background: #fffbeb;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+}
+.consensus-table-diff {
+  margin-top: 0.375rem;
+  padding: 0.375rem 0.5rem;
+  border-radius: 0.375rem;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+  font-size: 0.6875rem;
+  line-height: 1.35;
+}
+.consensus-diff-panel {
+  margin-top: 0.625rem;
+  padding: 0.625rem;
+  border-radius: 0.5rem;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+}
+.consensus-diff-title {
+  font-size: 0.6875rem;
+  font-weight: 700;
+  color: #991b1b;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 0.375rem;
+}
+.consensus-diff-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.consensus-diff-card {
+  background: #ffffff;
+  border: 1px solid #fecaca;
+  border-radius: 0.5rem;
+  padding: 0.5rem;
+}
+.consensus-diff-field {
+  font-size: 0.6875rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: #0f172a;
+  margin-bottom: 0.25rem;
+}
+.consensus-diff-reads {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  font-size: 0.75rem;
+  color: #334155;
+  margin-bottom: 0.375rem;
+}
+.consensus-diff-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.375rem;
+}
+.consensus-pick-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.25rem 0.5rem;
+  border-radius: 0.375rem;
+  border: 1px solid #94a3b8;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.consensus-pick-btn:hover {
+  border-color: #0f766e;
+  color: #0f766e;
+}
+.consensus-pick-btn.is-selected {
+  background: #0f766e;
+  border-color: #0f766e;
+  color: #ffffff;
+}
+.consensus-resolved-input {
+  border-color: #0f766e !important;
+  background-color: #f0fdfa;
+}
+.consensus-diff-status {
+  margin-top: 0.375rem;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  color: #0f766e;
+}
 .text-white { color: #fff; }
 .hover\:text-primary:hover { color: #0f766e; }
 .skip-link {

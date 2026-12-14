@@ -522,6 +522,17 @@ def build_pdf_report(analysis: dict[str, Any], app_name: str) -> bytes:
         [paragraph("Review status", meta_style), paragraph(display_status(analysis.get("review_status")), body_style)],
         [paragraph("Prior review states", meta_style), paragraph(str(len(review_versions)), body_style)],
     ]
+    consensus_meta = pipeline.get("consensus") if isinstance(pipeline.get("consensus"), dict) else None
+    if consensus_meta and str(consensus_meta.get("mode") or "") in {"dual_consensus", "vlm_fallback"}:
+        vision_state = "Vision used" if consensus_meta.get("vision_used") else "OCR fallback only"
+        consensus_summary = (
+            f"{consensus_meta.get('mode')} ({vision_state}) — "
+            f"agreed: {int(consensus_meta.get('agreed_count') or 0)}, "
+            f"conflicts: {int(consensus_meta.get('conflict_count') or 0)}, "
+            f"OCR-only: {int(consensus_meta.get('ocr_only_count') or 0)}, "
+            f"Vision-only: {int(consensus_meta.get('vlm_only_count') or 0)}"
+        )
+        trace_rows.append([paragraph("Verification consensus", meta_style), paragraph(consensus_summary, body_style)])
     if pipeline.get("degraded") or pipeline.get("error_code"):
         trace_rows.append([
             paragraph("Degraded output", meta_style),

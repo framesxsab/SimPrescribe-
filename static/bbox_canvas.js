@@ -41,8 +41,11 @@
 
   function classifyMedication(med) {
     const flags = Array.isArray(med.dosing_flags) ? med.dosing_flags : [];
-    if (med.lasa_risk || flags.length > 0) {
-      return { cls: "bbox-state-danger", label: "LASA or dosing flag" };
+    if (med.lasa_risk || flags.length > 0 || med.consensus_status === "conflict") {
+      return {
+        cls: "bbox-state-danger",
+        label: med.consensus_status === "conflict" ? "Engine disagreement" : "LASA or dosing flag",
+      };
     }
     if (
       med.requires_review ||

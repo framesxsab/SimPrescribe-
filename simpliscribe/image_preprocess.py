@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Sequence
 
@@ -13,6 +14,11 @@ MIN_CONTRAST_SCORE = 24.0
 MAX_BLANK_RATIO = 0.9985
 MAX_SKEW_DEG = 25.0
 MIN_DESKEW_DEG = 1.0
+MAX_PREPROCESS_DIM = 1440
+MAX_PREPROCESS_PIXELS = 1_080_000
+ENHANCE_BG_RANGE_THRESHOLD = 35.0
+ENHANCE_CONTRAST_THRESHOLD = 85.0
+ENHANCE_MEDIAN_LUMA_THRESHOLD = 200.0
 
 
 class UnusablePrescriptionError(ValueError):
@@ -111,10 +117,20 @@ def flatten_illumination_and_enhance(
     bg = cv2.resize(blurred_bg, (width, height), interpolation=cv2.INTER_LINEAR)
 
     bg_range = float(bg.max() - bg.min())
-    contrast_score = float((quality or {}).get("contrast_score") or 0.0)
+    contrast_score = (quality or {}).get("contrast_score")
+    if contrast_score is None:
+        ink_bg = cv2.GaussianBlur(gray, (51, 51), 0)
+        ink_diff = np.clip(ink_bg.astype(np.float32) - gray.astype(np.float32), 0.0, 255.0)
+        contrast_score = float(np.percentile(ink_diff, 99.5))
+    else:
+        contrast_score = float(contrast_score)
     median_luma = float(np.median(gray))
 
-    if bg_range <= 28.0 and contrast_score >= 140.0 and median_luma >= 215.0:
+    if (
+        bg_range <= ENHANCE_BG_RANGE_THRESHOLD
+        and contrast_score >= ENHANCE_CONTRAST_THRESHOLD
+        and median_luma >= ENHANCE_MEDIAN_LUMA_THRESHOLD
+    ):
         return image_bgr.copy(), []
 
     norm = np.clip((gray.astype(np.float32) / np.maximum(bg.astype(np.float32), 1.0)) * 255.0, 0.0, 255.0).astype(np.uint8)
@@ -179,6 +195,41 @@ def estimate_skew_angle(image_bgr: np.ndarray) -> float:
     return float(max(-MAX_SKEW_DEG, min(MAX_SKEW_DEG, best_angle)))
 
 
+def _border_fill_color(image_bgr: np.ndarray) -> tuple[int, int, int]:
+    """Sample perimeter pixels so deskew padding blends cleanly with bright paper."""
+    if image_bgr.ndim != 3 or image_bgr.shape[2] < 3:
+        return (255, 255, 255)
+    h, w = image_bgr.shape[:2]
+    pad = max(1, min(2, h // 4, w // 4))
+    strips = np.concatenate(
+        [
+            image_bgr[:pad, :, :3].reshape(-1, 3),
+            image_bgr[-pad:, :, :3].reshape(-1, 3),
+            image_bgr[:, :pad, :3].reshape(-1, 3),
+            image_bgr[:, -pad:, :3].reshape(-1, 3),
+        ],
+        axis=0,
+    )
+    med = np.median(strips, axis=0)
+    if float(np.mean(med)) >= 180.0:
+        return (int(round(med[0])), int(round(med[1])), int(round(med[2])))
+    return (255, 255, 255)
+
+
+def _compute_cap_scale(
+    width: int,
+    height: int,
+    *,
+    max_dim: int = MAX_PREPROCESS_DIM,
+    max_pixels: int = MAX_PREPROCESS_PIXELS,
+) -> float:
+    if width <= 0 or height <= 0:
+        return 1.0
+    dim_scale = float(max_dim) / float(max(width, height))
+    pixel_scale = math.sqrt(float(max_pixels) / float(width * height))
+    return min(1.0, dim_scale, pixel_scale)
+
+
 def _expanded_rotation_affine(width: int, height: int, angle_deg: float) -> tuple[np.ndarray, int, int]:
     center = (width / 2.0, height / 2.0)
     matrix = cv2.getRotationMatrix2D(center, angle_deg, 1.0)
@@ -219,13 +270,26 @@ def preprocess_document_image(
 
     if abs(correction_angle) >= MIN_DESKEW_DEG:
         forward_m, new_w, new_h = _expanded_rotation_affine(orig_width, orig_height, correction_angle)
+        target_max_pixels = min(MAX_PREPROCESS_PIXELS, max(orig_width * orig_height, 640 * 480))
+        target_max_dim = min(MAX_PREPROCESS_DIM, max(orig_width, orig_height, 960))
+        cap_scale = _compute_cap_scale(new_w, new_h, max_dim=target_max_dim, max_pixels=target_max_pixels)
+        if cap_scale < 0.999:
+            out_w = max(1, int(round(new_w * cap_scale)))
+            out_h = max(1, int(round(new_h * cap_scale)))
+            forward_m[0, :] *= float(out_w) / float(new_w)
+            forward_m[1, :] *= float(out_h) / float(new_h)
+            warp_flag = cv2.INTER_AREA
+        else:
+            out_w, out_h = new_w, new_h
+            warp_flag = cv2.INTER_CUBIC
+
         deskewed = cv2.warpAffine(
             working,
             forward_m,
-            (new_w, new_h),
-            flags=cv2.INTER_CUBIC,
+            (out_w, out_h),
+            flags=warp_flag,
             borderMode=cv2.BORDER_CONSTANT,
-            borderValue=(255, 255, 255),
+            borderValue=_border_fill_color(working),
         )
         inv_m = cv2.invertAffineTransform(forward_m)
         inverse_affine: tuple[tuple[float, float, float], tuple[float, float, float]] = (
@@ -233,9 +297,27 @@ def preprocess_document_image(
             (float(inv_m[1, 0]), float(inv_m[1, 1]), float(inv_m[1, 2])),
         )
         applied.append("deskew")
+        if cap_scale < 0.999:
+            applied.append("downscale")
     else:
-        deskewed = working
-        inverse_affine = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0))
+        cap_scale = _compute_cap_scale(
+            orig_width,
+            orig_height,
+            max_dim=MAX_PREPROCESS_DIM,
+            max_pixels=MAX_PREPROCESS_PIXELS,
+        )
+        if cap_scale < 0.999:
+            out_w = max(1, int(round(orig_width * cap_scale)))
+            out_h = max(1, int(round(orig_height * cap_scale)))
+            deskewed = cv2.resize(working, (out_w, out_h), interpolation=cv2.INTER_AREA)
+            inverse_affine = (
+                (float(orig_width) / float(out_w), 0.0, 0.0),
+                (0.0, float(orig_height) / float(out_h), 0.0),
+            )
+            applied.append("downscale")
+        else:
+            deskewed = working
+            inverse_affine = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0))
 
     quality["preprocessing_applied"] = applied
     return PreprocessedImage(

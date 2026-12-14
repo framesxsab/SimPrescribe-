@@ -121,7 +121,7 @@
                     <div class="bbox-legend" aria-label="Bounding box status legend">
                         <span class="bbox-legend-pill bbox-legend-verified">Matched</span>
                         <span class="bbox-legend-pill bbox-legend-warning">Needs review</span>
-                        <span class="bbox-legend-pill bbox-legend-danger">LASA / Flag</span>
+                        <span class="bbox-legend-pill bbox-legend-danger">LASA / Conflict / Flag</span>
                     </div>
                 </div>
                 <div class="bbox-toolbar" role="toolbar" aria-label="Prescription scan controls">
@@ -172,6 +172,22 @@
                                         <div class="text-[10px] uppercase tracking-wide font-semibold text-slate-500 mt-0.5">{{ med.type }}</div>
                                         {% if med.match_method == 'fuzzy_ocr' and med.raw_extracted_name %}
                                         <div class="mt-1 text-[10px] text-slate-600">OCR text: {{ med.raw_extracted_name }}</div>
+                                        {% endif %}
+                                        {% if med.consensus_status == 'agreed' %}
+                                        <div class="consensus-badge consensus-badge-agreed">Agreed (OCR + Vision)</div>
+                                        {% elif med.consensus_status == 'conflict' %}
+                                        <div class="consensus-badge consensus-badge-conflict">Engine Disagreement</div>
+                                        {% elif med.consensus_status == 'ocr_only' %}
+                                        <div class="consensus-badge consensus-badge-single">OCR Only</div>
+                                        {% elif med.consensus_status == 'vlm_only' %}
+                                        <div class="consensus-badge consensus-badge-single">Vision Only</div>
+                                        {% endif %}
+                                        {% if med.consensus_diff %}
+                                        <div class="consensus-table-diff">
+                                            {% for diff_field, pair in med.consensus_diff.items() %}
+                                            <div><strong>{{ diff_field|title }}:</strong> OCR "{{ pair.ocr }}" vs Vision "{{ pair.vlm }}"</div>
+                                            {% endfor %}
+                                        </div>
                                         {% endif %}
                                         {% if med.lasa_risk %}
                                         <div class="mt-1.5 inline-block rounded-md border border-amber-300 bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
@@ -331,13 +347,35 @@
                     <p class="mt-2 text-xs leading-5 text-slate-600">Correct extracted fields against the original prescription, then record a review outcome.</p>
                     <div id="review-medications" class="mt-4 space-y-4">
                         {% for med in analysis.medications %}
-                        <fieldset class="rounded-xl border border-teal-200 bg-white p-3" data-medication-index="{{ loop.index0 }}">
+                        {% set med_index = loop.index0 %}
+                        <fieldset class="rounded-xl border border-teal-200 bg-white p-3" data-medication-index="{{ med_index }}">
                             <legend class="px-1 text-xs font-bold text-teal-800">Medication {{ loop.index }}</legend>
                             {% for field in ['name', 'type', 'dosage', 'frequency', 'duration'] %}
                             <label class="mt-2 block text-[10px] font-bold uppercase tracking-wide text-slate-500">{{ field }}
                                 <input data-field="{{ field }}" value="{{ med[field] or '' }}" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs normal-case tracking-normal text-slate-900">
                             </label>
                             {% endfor %}
+                            {% if med.consensus_diff %}
+                            <div class="consensus-diff-panel" data-consensus-panel="{{ med_index }}">
+                                <p class="consensus-diff-title">Engine Disagreement — Choose Reading</p>
+                                <div class="consensus-diff-grid">
+                                    {% for diff_field, pair in med.consensus_diff.items() %}
+                                    <div class="consensus-diff-card">
+                                        <div class="consensus-diff-field">{{ diff_field }}</div>
+                                        <div class="consensus-diff-reads">
+                                            <span><strong>OCR read:</strong> {{ pair.ocr }}</span>
+                                            <span><strong>Vision read:</strong> {{ pair.vlm }}</span>
+                                        </div>
+                                        <div class="consensus-diff-actions">
+                                            <button type="button" class="consensus-pick-btn" data-consensus-apply="true" data-med-index="{{ med_index }}" data-field="{{ diff_field }}" data-source="ocr" data-value="{{ pair.ocr }}" aria-pressed="false" aria-label="Use OCR reading for {{ med.name }} {{ diff_field }}: {{ pair.ocr }}">Use OCR</button>
+                                            <button type="button" class="consensus-pick-btn" data-consensus-apply="true" data-med-index="{{ med_index }}" data-field="{{ diff_field }}" data-source="vlm" data-value="{{ pair.vlm }}" aria-pressed="false" aria-label="Use Vision reading for {{ med.name }} {{ diff_field }}: {{ pair.vlm }}">Use Vision</button>
+                                        </div>
+                                    </div>
+                                    {% endfor %}
+                                </div>
+                                <p class="consensus-diff-status" role="status" aria-live="polite"></p>
+                            </div>
+                            {% endif %}
                         </fieldset>
                         {% endfor %}
                     </div>

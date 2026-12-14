@@ -158,3 +158,56 @@ def test_extract_ocr_result_rejects_unusable_image_without_loading_reader(monkey
 
     with pytest.raises(UnusablePrescriptionError):
         ocr.extract_ocr_result(blank_path)
+
+
+def test_clean_skewed_scan_skips_clahe_caps_pixels_and_keeps_exact_inverse_affine():
+    base = _synthetic_prescription_bgr(1200, 820)
+    h, w = base.shape[:2]
+    rot_m = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), 17.0, 0.82)
+    tilted = cv2.warpAffine(base, rot_m, (w, h), borderValue=(245, 243, 239))
+
+    preprocessed = preprocess_document_image(tilted)
+    ops = preprocessed.image_quality["preprocessing_applied"]
+    assert "deskew" in ops
+    assert "shadow_flatten" not in ops
+    assert "clahe" not in ops
+
+    out_h, out_w = preprocessed.image_bgr.shape[:2]
+    assert out_w * out_h <= w * h + 2500
+
+    inv_m = np.array(preprocessed.inverse_affine, dtype=np.float64)
+    fwd_m = cv2.invertAffineTransform(inv_m)
+    orig_poly = [(220.0, 180.0), (620.0, 180.0), (620.0, 250.0), (220.0, 250.0)]
+    transformed_poly = [
+        (
+            float(fwd_m[0, 0] * ox + fwd_m[0, 1] * oy + fwd_m[0, 2]),
+            float(fwd_m[1, 0] * ox + fwd_m[1, 1] * oy + fwd_m[1, 2]),
+        )
+        for ox, oy in orig_poly
+    ]
+    bbox, _ = map_polygon_to_normalized(transformed_poly, preprocessed.inverse_affine, w, h)
+    expected_bbox = (220.0 / w, 180.0 / h, 620.0 / w, 250.0 / h)
+    for got, exp in zip(bbox, expected_bbox):
+        assert abs(got - exp) < 0.005
+
+
+def test_oversized_clean_scan_downscales_with_exact_coordinate_mapping():
+    base = _synthetic_prescription_bgr(1200, 900)
+    large = cv2.resize(base, (2400, 1800), interpolation=cv2.INTER_CUBIC)
+    preprocessed = preprocess_document_image(large)
+    ops = preprocessed.image_quality["preprocessing_applied"]
+    assert "downscale" in ops
+    out_h, out_w = preprocessed.image_bgr.shape[:2]
+    assert max(out_w, out_h) <= 1440
+    assert out_w * out_h <= 1_080_000 + 2500
+
+    scale_x = float(out_w) / 2400.0
+    scale_y = float(out_h) / 1800.0
+    poly = [
+        (240.0 * scale_x, 180.0 * scale_y),
+        (1200.0 * scale_x, 180.0 * scale_y),
+        (1200.0 * scale_x, 360.0 * scale_y),
+        (240.0 * scale_x, 360.0 * scale_y),
+    ]
+    bbox, _ = map_polygon_to_normalized(poly, preprocessed.inverse_affine, 2400, 1800)
+    assert bbox == pytest.approx((0.1, 0.1, 0.5, 0.2), abs=0.005)

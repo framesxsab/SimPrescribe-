@@ -73,6 +73,9 @@ def seed_accessibility_fixture() -> dict[str, str]:
         "source_line_indices": [1],
         "source_bboxes": [ocr_lines[1]["bbox"]],
         "ocr_line_confidence": 0.96,
+        "consensus_status": "agreed",
+        "consensus_diff": {},
+        "consensus_sources": ["ocr", "vlm"],
     }
     lasa_medication = {
         "name": "Lasix",
@@ -84,11 +87,17 @@ def seed_accessibility_fixture() -> dict[str, str]:
         "requires_review": True,
         "lasa_risk": True,
         "lasa_neighbors": [{"name": "Losar 50 Tablet", "composition": "Losartan (50mg)", "similarity": 0.85}],
-        "review_reasons": ["Look-alike/sound-alike (LASA) risk: verify against Losar 50 Tablet."],
+        "review_reasons": [
+            "Look-alike/sound-alike (LASA) risk: verify against Losar 50 Tablet.",
+            "OCR and Vision models disagreed on dosage — verify against the original prescription.",
+        ],
         "dosing_flags": [],
         "source_line_indices": [2],
         "source_bboxes": [ocr_lines[2]["bbox"]],
         "ocr_line_confidence": 0.94,
+        "consensus_status": "conflict",
+        "consensus_diff": {"dosage": {"ocr": "40 mg", "vlm": "20 mg"}},
+        "consensus_sources": ["ocr", "vlm"],
     }
     analysis_ids: dict[str, str] = {}
     records = {
@@ -107,6 +116,20 @@ def seed_accessibility_fixture() -> dict[str, str]:
             "image_height": 520,
             "medications": [medication, lasa_medication],
             "original_medications": [medication, lasa_medication],
+            "pipeline": {
+                "requested_provider": "fallback",
+                "used_provider": "fallback",
+                "human_review_required": True,
+                "consensus": {
+                    "mode": "dual_consensus",
+                    "vision_used": True,
+                    "agreed_count": 1,
+                    "conflict_count": 1,
+                    "ocr_only_count": 0,
+                    "vlm_only_count": 0,
+                    "vision_latency_ms": 120.0,
+                },
+            },
         },
         "details": {
             "prescription_state": "confirmed",

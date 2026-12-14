@@ -45,6 +45,11 @@ class Settings:
     model_api_url: str = os.environ.get("MODEL_API_URL", "")
     model_api_key: str = os.environ.get("MODEL_API_KEY", "")
     request_timeout_seconds: float = float(os.environ.get("REQUEST_TIMEOUT_SECONDS", "60"))
+    consensus_mode: str = os.environ.get("CONSENSUS_MODE", "ocr_only")
+    vision_api_url: str = os.environ.get("VISION_API_URL", "")
+    vision_api_key: str = os.environ.get("VISION_API_KEY", "")
+    vision_model: str = os.environ.get("VISION_MODEL", "")
+    vision_timeout_seconds: float = float(os.environ.get("VISION_TIMEOUT_SECONDS", "45"))
     ocr_language: str = os.environ.get("OCR_LANGUAGE", "en")
     ocr_use_gpu: bool = os.environ.get("OCR_USE_GPU", "false").strip().lower() in {"1", "true", "yes", "on"}
     ocr_preprocess_enabled: bool = os.environ.get("OCR_PREPROCESS_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
@@ -105,6 +110,13 @@ class Settings:
             errors.append("SESSION_MAX_AGE_SECONDS must be at least 1")
         if self.inference_provider.strip().lower() not in {"fallback", "endpoint"}:
             errors.append("INFERENCE_PROVIDER must be fallback or endpoint")
+        consensus_mode = self.consensus_mode.strip().lower()
+        if consensus_mode not in {"ocr_only", "dual_consensus", "vlm_fallback"}:
+            errors.append("CONSENSUS_MODE must be ocr_only, dual_consensus, or vlm_fallback")
+        elif consensus_mode != "ocr_only" and not self.vision_api_url.strip():
+            errors.append("VISION_API_URL is required when CONSENSUS_MODE is not ocr_only")
+        if self.vision_timeout_seconds <= 0:
+            errors.append("VISION_TIMEOUT_SECONDS must be greater than 0")
         if errors:
             raise RuntimeError("Unsafe runtime configuration: " + "; ".join(errors))
 

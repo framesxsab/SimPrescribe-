@@ -1,17 +1,19 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .config import settings
+from .consensus import normalize_consensus_mode, run_consensus_pipeline
 from .image_preprocess import UnusablePrescriptionError
 from .inference import structure_medications
-from .ocr import extract_ocr_text
+from .ocr import extract_ocr_result, extract_ocr_text
 
 DEFAULT_BENCHMARK_CASES = settings.data_dir / "benchmark_cases.sample.json"
 DEFAULT_GOLDEN_CASES = settings.data_dir / "golden_cases.v1.json"
@@ -47,6 +49,7 @@ class CaseScore:
     latency_ms: float = 0.0
     expected_duplicate_salts: list[str] = field(default_factory=list)
     actual_duplicate_salts: list[str] = field(default_factory=list)
+    consensus: dict[str, Any] | None = None
 
 
 def load_case_bundle(cases_path: Path, limit: int | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -262,30 +265,59 @@ def build_failed_case_score(case: dict[str, Any], error: str, latency_ms: float 
     )
 
 
+def _resolve_case_file_path(case: dict[str, Any], base_dir: Path) -> Path | None:
+    file_path_value = str(case.get("file_path") or "").strip()
+    if not file_path_value:
+        return None
+    file_path = Path(file_path_value)
+    if not file_path.is_absolute():
+        file_path = (base_dir / file_path).resolve()
+    if not file_path.exists():
+        raise FileNotFoundError(f"Benchmark file does not exist: {file_path}")
+    return file_path
+
+
 def resolve_case_raw_text(case: dict[str, Any], base_dir: Path) -> str:
     raw_text = str(case.get("raw_text") or "").strip()
     if raw_text:
         return raw_text
 
-    file_path_value = str(case.get("file_path") or "").strip()
-    if not file_path_value:
+    file_path = _resolve_case_file_path(case, base_dir)
+    if file_path is None:
         raise ValueError(f"Benchmark case {case.get('id', 'unknown')} must include raw_text or file_path.")
-
-    file_path = Path(file_path_value)
-    if not file_path.is_absolute():
-        file_path = (base_dir / file_path).resolve()
-
-    if not file_path.exists():
-        raise FileNotFoundError(f"Benchmark file does not exist: {file_path}")
 
     return extract_ocr_text(file_path)
 
 
-def run_case(case: dict[str, Any], base_dir: Path | None = None, retries: int = 1, retry_delay_seconds: float = 1.5) -> CaseScore:
+def run_case(
+    case: dict[str, Any],
+    base_dir: Path | None = None,
+    retries: int = 1,
+    retry_delay_seconds: float = 1.5,
+    *,
+    consensus_mode: str = "",
+    vision_extractor: Callable[..., Any] | None = None,
+) -> CaseScore:
     resolved_base_dir = base_dir or Path.cwd()
     started = time.perf_counter()
+    effective_mode = (
+        normalize_consensus_mode(consensus_mode)
+        if str(consensus_mode or "").strip()
+        else normalize_consensus_mode(getattr(settings, "consensus_mode", "ocr_only"))
+    )
+    use_consensus = effective_mode != "ocr_only" or vision_extractor is not None
+    case_file_path = _resolve_case_file_path(case, resolved_base_dir)
+    ocr_confidence: float | None = case.get("ocr_confidence")
+    ocr_lines: Any = None
+
     try:
-        raw_text = resolve_case_raw_text(case, resolved_base_dir)
+        if use_consensus and not str(case.get("raw_text") or "").strip() and case_file_path is not None:
+            ocr_res = extract_ocr_result(case_file_path)
+            raw_text = ocr_res.text
+            ocr_confidence = ocr_res.confidence
+            ocr_lines = ocr_res.lines
+        else:
+            raw_text = resolve_case_raw_text(case, resolved_base_dir)
     except UnusablePrescriptionError:
         hydrated_case = dict(case)
         hydrated_case["raw_text"] = ""
@@ -294,7 +326,7 @@ def run_case(case: dict[str, Any], base_dir: Path | None = None, retries: int = 
         scored.latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
         return scored
 
-    if not raw_text.strip() and case.get("expected_rejection"):
+    if not raw_text.strip() and case.get("expected_rejection") and not use_consensus:
         hydrated_case = dict(case)
         hydrated_case["raw_text"] = raw_text
         scored = score_case(hydrated_case, [], actual_duplicate_salts=[])
@@ -305,19 +337,53 @@ def run_case(case: dict[str, Any], base_dir: Path | None = None, retries: int = 
     last_error = ""
     for attempt in range(retries + 1):
         try:
-            result = structure_medications(raw_text)
+            if not raw_text.strip() and use_consensus:
+                result: Any = {
+                    "patient_name": "N/A",
+                    "doctor_name": "N/A",
+                    "date": "N/A",
+                    "medications": [],
+                    "pipeline": {"requested_provider": settings.inference_provider, "used_provider": "vision", "warnings": []},
+                }
+            elif ocr_lines is not None and "ocr_lines" in inspect.signature(structure_medications).parameters:
+                result = structure_medications(raw_text, ocr_lines=ocr_lines)
+            else:
+                result = structure_medications(raw_text)
+
+            if use_consensus and isinstance(result, dict):
+                result = run_consensus_pipeline(
+                    ocr_parsed=result,
+                    file_path=case_file_path,
+                    ocr_confidence=ocr_confidence,
+                    raw_text=raw_text,
+                    consensus_mode=effective_mode,
+                    vision_extractor=vision_extractor,
+                )
+
             actual = result.get("medications", []) if isinstance(result, dict) else result
             if not isinstance(actual, list):
                 raise ValueError("Extraction pipeline returned an invalid medication list.")
             actual_dups = None
+            consensus_meta = None
             if isinstance(result, dict):
                 pipeline = result.get("pipeline")
                 actual_dups = result.get("duplicate_salts")
                 if actual_dups is None and isinstance(pipeline, dict):
                     actual_dups = pipeline.get("duplicate_salts")
+                if isinstance(pipeline, dict) and isinstance(pipeline.get("consensus"), dict):
+                    consensus_meta = dict(pipeline["consensus"])
+            if not raw_text.strip() and not actual and case.get("expected_rejection"):
+                hydrated_case = dict(case)
+                hydrated_case["raw_text"] = raw_text
+                scored = score_case(hydrated_case, [], actual_duplicate_salts=[])
+                scored.rejected = True
+                scored.consensus = consensus_meta
+                scored.latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
+                return scored
             hydrated_case = dict(case)
             hydrated_case["raw_text"] = raw_text
             scored = score_case(hydrated_case, actual, actual_duplicate_salts=actual_dups)
+            scored.consensus = consensus_meta
             scored.latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
             return scored
         except Exception as exc:
@@ -363,7 +429,12 @@ def _percentile(sorted_values: list[float], pct: float) -> float:
     return round(value, 2)
 
 
-def calculate_metrics(case_scores: list[CaseScore]) -> dict[str, Any]:
+def calculate_metrics(
+    case_scores: list[CaseScore],
+    *,
+    consensus_mode: str = "",
+    provider_label: str = "",
+) -> dict[str, Any]:
     detection = _detection_stats(case_scores)
 
     field_accuracy: dict[str, dict[str, Any]] = {}
@@ -419,7 +490,7 @@ def calculate_metrics(case_scores: list[CaseScore]) -> dict[str, Any]:
 
     latencies = sorted(float(item.latency_ms) for item in case_scores)
     rejection_cases = [item for item in case_scores if item.expected_rejection]
-    return {
+    metrics_payload: dict[str, Any] = {
         "medication_detection": detection,
         "field_accuracy": field_accuracy,
         "by_tag": by_tag,
@@ -444,13 +515,53 @@ def calculate_metrics(case_scores: list[CaseScore]) -> dict[str, Any]:
         },
     }
 
+    consensus_cases = [item.consensus for item in case_scores if isinstance(item.consensus, dict)]
+    if consensus_cases or str(consensus_mode or "").strip():
+        agreed_total = sum(int(c.get("agreed_count") or 0) for c in consensus_cases)
+        conflict_total = sum(int(c.get("conflict_count") or 0) for c in consensus_cases)
+        ocr_only_total = sum(int(c.get("ocr_only_count") or 0) for c in consensus_cases)
+        vlm_only_total = sum(int(c.get("vlm_only_count") or 0) for c in consensus_cases)
+        vision_latencies = [
+            float(c.get("vision_latency_ms") or 0.0)
+            for c in consensus_cases
+            if c.get("vision_used")
+        ]
+        denom = agreed_total + conflict_total + ocr_only_total + vlm_only_total
+        resolved_mode = consensus_mode or str(consensus_cases[0].get("mode") if consensus_cases else "ocr_only")
+        metrics_payload["consensus"] = {
+            "mode": resolved_mode,
+            "provider_label": provider_label or resolved_mode,
+            "vision_used_cases": sum(1 for c in consensus_cases if c.get("vision_used")),
+            "agreed_medications": agreed_total,
+            "conflict_medications": conflict_total,
+            "ocr_only_medications": ocr_only_total,
+            "vlm_only_medications": vlm_only_total,
+            "agreement_rate": round(agreed_total / denom, 4) if denom else None,
+            "conflict_rate": round(conflict_total / denom, 4) if denom else None,
+            "mean_vision_latency_ms": round(sum(vision_latencies) / len(vision_latencies), 2) if vision_latencies else 0.0,
+        }
+    return metrics_payload
+
 
 def run_benchmark(
-    cases: list[dict[str, Any]], base_dir: Path | None = None, metadata: dict[str, Any] | None = None
+    cases: list[dict[str, Any]],
+    base_dir: Path | None = None,
+    metadata: dict[str, Any] | None = None,
+    *,
+    consensus_mode: str = "",
+    provider_label: str = "",
+    vision_extractor: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
     case_scores: list[CaseScore] = []
     for case in cases:
-        case_scores.append(run_case(case, base_dir=base_dir))
+        case_scores.append(
+            run_case(
+                case,
+                base_dir=base_dir,
+                consensus_mode=consensus_mode,
+                vision_extractor=vision_extractor,
+            )
+        )
 
     average_score = sum(item.score for item in case_scores) / len(case_scores) if case_scores else 0.0
     result = {
@@ -482,12 +593,17 @@ def run_benchmark(
                 "latency_ms": item.latency_ms,
                 "expected_duplicate_salts": item.expected_duplicate_salts,
                 "actual_duplicate_salts": item.actual_duplicate_salts,
+                **({"consensus": item.consensus} if item.consensus is not None else {}),
                 "error": item.error,
             }
             for item in case_scores
         ],
     }
-    result["metrics"] = calculate_metrics(case_scores)
+    result["metrics"] = calculate_metrics(
+        case_scores,
+        consensus_mode=consensus_mode,
+        provider_label=provider_label,
+    )
     return result
 
 
@@ -534,6 +650,16 @@ def format_scoreboard(result: dict[str, Any]) -> str:
         f"unreadable_rejection={_fmt_metric(metrics.get('unreadable_rejection_rate'))}",
         f"Latency (ms): p50={_fmt_metric(latency.get('p50_ms'), 2)} p95={_fmt_metric(latency.get('p95_ms'), 2)}",
     ]
+    consensus = metrics.get("consensus")
+    if isinstance(consensus, dict):
+        lines.append(
+            f"Consensus ({consensus.get('provider_label') or consensus.get('mode')}): "
+            f"agreed={consensus.get('agreed_medications', 0)} "
+            f"conflicts={consensus.get('conflict_medications', 0)} "
+            f"ocr_only={consensus.get('ocr_only_medications', 0)} "
+            f"vlm_only={consensus.get('vlm_only_medications', 0)} "
+            f"agreement_rate={_fmt_metric(consensus.get('agreement_rate'))}"
+        )
     by_tag = metrics.get("by_tag") or {}
     if by_tag:
         lines.append("")
@@ -576,6 +702,11 @@ def _comparison_rows(current: dict[str, Any], baseline: dict[str, Any]) -> list[
         ("latency.p50_ms", base_lat.get("p50_ms"), cur_lat.get("p50_ms"), 2),
         ("latency.p95_ms", base_lat.get("p95_ms"), cur_lat.get("p95_ms"), 2),
     ]
+    base_cons = base_m.get("consensus") or {}
+    cur_cons = cur_m.get("consensus") or {}
+    if base_cons or cur_cons:
+        rows.append(("consensus.agreement_rate", base_cons.get("agreement_rate"), cur_cons.get("agreement_rate"), 4))
+        rows.append(("consensus.conflict_rate", base_cons.get("conflict_rate"), cur_cons.get("conflict_rate"), 4))
     all_tags = sorted(set(base_m.get("by_tag") or {}) | set(cur_m.get("by_tag") or {}))
     for tag in all_tags:
         b_tag = (base_m.get("by_tag") or {}).get(tag) or {}
@@ -628,6 +759,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--limit", type=int, default=0, help="Optional maximum number of cases to run. Use 0 for all cases.")
     parser.add_argument("--min-f1", type=float, default=0.0, help="Fail when medication-name F1 is below this value.")
     parser.add_argument("--max-hallucination-rate", type=float, default=1.0, help="Fail when the hallucination rate exceeds this value.")
+    parser.add_argument(
+        "--consensus-mode",
+        choices=["", "ocr_only", "dual_consensus", "vlm_fallback"],
+        default="",
+        help="Optional consensus mode override (defaults to CONSENSUS_MODE env setting).",
+    )
+    parser.add_argument(
+        "--provider-label",
+        default="",
+        help="Optional human-readable Vision provider/model label recorded in benchmark consensus telemetry.",
+    )
     return parser.parse_args()
 
 
@@ -640,7 +782,13 @@ def main() -> None:
     if args.extra_cases:
         extra = load_case_bundle(Path(args.extra_cases), limit=args.limit or None)
     metadata, cases = merge_case_bundles(load_case_bundle(cases_path, limit=args.limit or None), extra)
-    result = run_benchmark(cases, base_dir=cases_path.parent, metadata=metadata)
+    result = run_benchmark(
+        cases,
+        base_dir=cases_path.parent,
+        metadata=metadata,
+        consensus_mode=args.consensus_mode,
+        provider_label=args.provider_label,
+    )
     save_benchmark_result(result, output_path)
     print_summary(result)
     if args.compare:

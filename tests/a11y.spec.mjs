@@ -92,6 +92,20 @@ for (const [name, path] of routes) {
         // Row-to-box sync on focus/hover.
         await page.locator('tr[data-med-index="0"]').focus();
         await expect(medBoxes.first()).toHaveAttribute("data-active", "true");
+
+        // Consensus status badges + one-click conflict resolution.
+        await expect(page.getByText("Agreed (OCR + Vision)")).toBeVisible();
+        await expect(page.getByText("Engine Disagreement", { exact: true })).toBeVisible();
+        await expect(medBoxes.nth(1)).toHaveClass(/bbox-state-danger/);
+        const useVisionBtn = page.locator(
+          'button[data-consensus-apply][data-med-index="1"][data-field="dosage"][data-source="vlm"]',
+        );
+        await expect(useVisionBtn).toBeVisible();
+        await useVisionBtn.click();
+        await expect(useVisionBtn).toHaveAttribute("aria-pressed", "true");
+        await expect(
+          page.locator('fieldset[data-medication-index="1"] input[data-field="dosage"]'),
+        ).toHaveValue("20 mg");
       }
 
       // Zoom & Toggle All OCR Lines controls.

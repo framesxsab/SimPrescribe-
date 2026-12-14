@@ -19,6 +19,7 @@ from fastapi import HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from .config import settings
+from .consensus import normalize_consensus_mode, run_consensus_pipeline
 from .inference import hydrate_medication_references, reject_conflicting_references, structure_medications
 from .ocr import PDF_RENDER_SCALE, extract_ocr_result, get_ocr_state, ocr_analysis_id, validate_document
 from .reporting import build_pdf_report
@@ -179,6 +180,8 @@ async def render_details(request: Request, analysis_id: str, templates) -> HTMLR
                     "requires_review": bool(med.get("requires_review", False)),
                     "lasa_risk": bool(med.get("lasa_risk", False)),
                     "dosing_flags": list(med.get("dosing_flags") or []),
+                    "consensus_status": str(med.get("consensus_status") or "single_engine"),
+                    "consensus_diff": dict(med.get("consensus_diff") or {}),
                     "source_line_indices": list(med.get("source_line_indices") or []),
                     "source_bboxes": list(med.get("source_bboxes") or []),
                     "ocr_line_confidence": med.get("ocr_line_confidence"),
@@ -323,21 +326,26 @@ async def retry_processing(request: Request, analysis_id: str, *, allow_uploaded
     if not update_analysis_record(analysis_id, owner, record, expected_record=original):
         raise HTTPException(status_code=409, detail="Prescription changed. Reload and try again.")
     try:
-        if not record.get("raw_text"):
+        consensus_mode = normalize_consensus_mode(getattr(settings, "consensus_mode", "ocr_only"))
+        source_path: Path | None = None
+        if not record.get("raw_text") or consensus_mode != "ocr_only":
             source = get_prescription_file(analysis_id)
-            if not source or source["owner_id"] != owner:
-                raise FileNotFoundError("Protected source is unavailable")
-            path = (settings.prescription_storage_dir / source["storage_name"]).resolve()
-            if path.parent != settings.prescription_storage_dir.resolve() or not path.is_file():
+            if source and source["owner_id"] == owner:
+                candidate_path = (settings.prescription_storage_dir / source["storage_name"]).resolve()
+                if candidate_path.parent == settings.prescription_storage_dir.resolve() and candidate_path.is_file():
+                    source_path = candidate_path
+
+        ocr_warnings: list[str] = []
+        if not record.get("raw_text"):
+            if source_path is None:
                 raise FileNotFoundError("Protected source is unavailable")
             with timed_stage(analysis_id, "ocr_retry", "paddle"):
                 token = ocr_analysis_id.set(analysis_id)
                 try:
-                    ocr_result = await asyncio.to_thread(extract_ocr_result, path)
+                    ocr_result = await asyncio.to_thread(extract_ocr_result, source_path)
                 finally:
                     ocr_analysis_id.reset(token)
-            if not ocr_result.text.strip():
-                raise ValueError("Unreadable prescription")
+            ocr_warnings = list(getattr(ocr_result, "warnings", ()) or ())
             record["raw_text"] = ocr_result.text
             record["ocr_confidence"] = ocr_result.confidence
             record["ocr_lines"] = [
@@ -357,16 +365,54 @@ async def retry_processing(request: Request, analysis_id: str, *, allow_uploaded
                 record["image_height"] = ocr_result.image_height
             if getattr(ocr_result, "image_quality", None) is not None:
                 record["image_quality"] = dict(ocr_result.image_quality)
+            if not ocr_result.text.strip():
+                if consensus_mode == "ocr_only":
+                    raise ValueError("Unreadable prescription")
+                parsed = await asyncio.to_thread(
+                    run_consensus_pipeline,
+                    ocr_parsed={
+                        "patient_name": "N/A",
+                        "doctor_name": "N/A",
+                        "date": "N/A",
+                        "medications": [],
+                        "pipeline": {
+                            "requested_provider": settings.inference_provider,
+                            "used_provider": "vision",
+                            "warnings": ocr_warnings,
+                        },
+                    },
+                    file_path=source_path,
+                    ocr_confidence=ocr_result.confidence,
+                    raw_text="",
+                    consensus_mode=consensus_mode,
+                )
+                if not parsed.get("medications"):
+                    raise ValueError("Unreadable prescription")
+            else:
+                parsed = None
             record["processing_stage"] = "structuring"
             if not update_analysis_record(analysis_id, owner, record):
                 raise RuntimeError("Could not save OCR output")
-        with timed_stage(analysis_id, "structuring_retry", settings.inference_provider):
-            if "ocr_lines" in inspect.signature(structure_medications).parameters:
+        else:
+            parsed = None
+
+        if parsed is None:
+            with timed_stage(analysis_id, "structuring_retry", settings.inference_provider):
+                if "ocr_lines" in inspect.signature(structure_medications).parameters:
+                    parsed = await asyncio.to_thread(
+                        structure_medications, record["raw_text"], ocr_lines=record.get("ocr_lines")
+                    )
+                else:
+                    parsed = await asyncio.to_thread(structure_medications, record["raw_text"])
+            if consensus_mode != "ocr_only":
                 parsed = await asyncio.to_thread(
-                    structure_medications, record["raw_text"], ocr_lines=record.get("ocr_lines")
+                    run_consensus_pipeline,
+                    ocr_parsed=parsed,
+                    file_path=source_path,
+                    ocr_confidence=record.get("ocr_confidence"),
+                    raw_text=record.get("raw_text") or "",
+                    consensus_mode=consensus_mode,
                 )
-            else:
-                parsed = await asyncio.to_thread(structure_medications, record["raw_text"])
         medications = parsed.get("medications")
         if not isinstance(medications, list) or not medications:
             raise RuntimeError("No structured medicines")
