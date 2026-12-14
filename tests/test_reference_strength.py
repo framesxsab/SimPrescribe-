@@ -64,7 +64,6 @@ def test_old_record_hydration_cannot_restore_conflicting_references(monkeypatch)
     entry = _entry()
     medication = _record()
     medication["dosage"] = "650 mg"
-    medication["web_alternatives"] = [{"name": "Synthetic stale candidate"}]
     monkeypatch.setattr(inference, "find_medicine_match", lambda _name: inference.MedicineMatch(entry, 1.0, "exact", "paracetamol"))
 
     class UnexpectedIndex:
@@ -77,18 +76,8 @@ def test_old_record_hydration_cannot_restore_conflicting_references(monkeypatch)
     assert medication["dosage"] == "650 mg"
     assert medication["composition"] == ""
     assert medication["substitutes"] == medication["uses"] == medication["side_effects"] == []
-    assert medication["web_alternatives"] == []
     assert medication["review_reasons"].count(inference.REFERENCE_STRENGTH_REVIEW_REASON) == 1
     assert "500" not in medication["insight"]
-
-
-def test_rejected_reference_skips_alternative_lookup(monkeypatch):
-    from simpliscribe import alternatives
-
-    medication = _record("650 mg")
-    monkeypatch.setattr(alternatives, "dataset_reference_candidates", lambda *_args: pytest.fail("Rejected reference must not add peers"))
-    alternatives.attach_alternative_candidates(medication)
-    assert medication["substitutes"] == []
 
 
 def test_corrected_strength_can_revalidate_candidate_without_old_warning():

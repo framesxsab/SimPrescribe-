@@ -60,7 +60,6 @@ def test_dashboard_route():
     assert 'id="pipeline-status"' in response.text
     assert 'id="processing-consent"' in response.text
     assert "med-local-alts" in response.text
-    assert "med-web-alts" in response.text
     assert "SimpliScribeUI" in client.get("/static/workspace.js").text
     assert client.get("/static/workspace.js").status_code == 200
     assert client.get("/static/workspace.css").status_code == 200

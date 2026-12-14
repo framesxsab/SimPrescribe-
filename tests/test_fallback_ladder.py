@@ -207,7 +207,6 @@ def test_upload_handoff_shows_saved_stage_and_processes_once(monkeypatch):
 
 
 def test_fallback_core_does_not_run_composition_enrichment(monkeypatch):
-    monkeypatch.setattr("simpliscribe.inference._attach_alternatives", lambda _: (_ for _ in ()).throw(AssertionError("core fallback should not enrich alternatives")))
     monkeypatch.setattr("simpliscribe.inference.load_optional_reference_fields", lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("core fallback should not load optional reference fields")))
     result = structure_medications("Paracetamol 650 tab od 5 days")
     assert result["medications"]

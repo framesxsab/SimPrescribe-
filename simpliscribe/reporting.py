@@ -348,23 +348,10 @@ def build_pdf_report(analysis: dict[str, Any], app_name: str) -> bytes:
             ("Common uses", ", ".join(safe_list(med.get("uses")))),
             ("Side effects", ", ".join(safe_list(med.get("side_effects"))[:8])),
             ("If unavailable - local dataset (not a switch instruction)", ", ".join(safe_list(med.get("substitutes"))[:6])),
-            ("If unavailable - web/model (not a switch instruction)", ", ".join(str(item.get("name", "")) for item in med.get("web_alternatives", []) if isinstance(item, dict))),
             ("Reference classes", "; ".join(item for item in (med.get("therapeutic_class"), med.get("chemical_class"), med.get("action_class")) if isinstance(item, str) and item.strip())),
         ):
             if isinstance(value, str) and value.strip():
                 detail_rows.append([paragraph(label, meta_style), paragraph(value.strip(), body_style)])
-        lookup = med.get("alternatives_lookup") if isinstance(med.get("alternatives_lookup"), dict) else {}
-        skipped = str(lookup.get("skipped_reason") or "")
-        if skipped == "lookup_disabled":
-            detail_rows.append([
-                paragraph("Unavailable-medicine lookup", meta_style),
-                paragraph("Local dataset had no same-composition brands. Web/model lookup was off.", body_style),
-            ])
-        elif skipped == "no_validated_candidates":
-            detail_rows.append([
-                paragraph("Unavailable-medicine lookup", meta_style),
-                paragraph("Web/model lookup ran but no names passed local dataset validation.", body_style),
-            ])
         if detail_rows:
             medication_card.extend([Spacer(1, 4), build_detail_table(detail_rows, [38 * mm, 130 * mm], background="#f8fafc")])
         medication_card.append(Spacer(1, 9))

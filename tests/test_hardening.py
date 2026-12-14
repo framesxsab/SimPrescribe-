@@ -10,7 +10,6 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from simpliscribe import main as main_module
-from simpliscribe.alternatives import _cache, _cache_set
 from simpliscribe.config import settings
 from simpliscribe.security import authenticate_oidc_callback
 
@@ -54,17 +53,6 @@ def test_login_rate_limited_after_threshold():
         statuses.append(response.status_code)
     assert statuses[-1] == 429
     assert statuses.count(401) >= 19
-
-
-def test_alternatives_cache_evicts_when_full(monkeypatch):
-    monkeypatch.setattr("simpliscribe.alternatives._CACHE_MAX_ENTRIES", 3)
-    _cache.clear()
-    try:
-        for index in range(10):
-            _cache_set(f"med-{index}", [{"name": "X", "source": "web", "provider": "ddg", "url": ""}])
-        assert len(_cache) <= 3
-    finally:
-        _cache.clear()
 
 
 def test_oidc_callback_rejects_missing_pkce_verifier():

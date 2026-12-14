@@ -33,32 +33,6 @@
     return parts.length ? parts.join(" • ") : "Not available";
   }
 
-  function alternativeLabel(med, webLookupEnabled) {
-        const lookup = med && med.alternatives_lookup;
-        if (lookup && typeof lookup === "object") {
-            if (lookup.local_count || lookup.skipped_reason === "local_candidates_present") {
-                return "Possible options to discuss with a pharmacist";
-            }
-            if (lookup.web_count) return "Other options to discuss with a pharmacist";
-            if (lookup.skipped_reason === "lookup_disabled") return "No additional options are listed";
-            if (lookup.skipped_reason === "no_validated_candidates") return "No additional options could be verified";
-        }
-        const status = med && med.alternatives_status;
-        if (status === "local_dataset") return "Possible options to discuss with a pharmacist";
-        if (status === "web_model") return "Other options to discuss with a pharmacist";
-        if (status === "web_empty") return "No additional options could be verified";
-        if (status === "web_disabled" || webLookupEnabled === false) {
-            return "No additional options are listed";
-        }
-        return "No additional options are listed";
-    }
-
-  function alternativeNames(med) {
-    const local = safeList(med && med.substitutes);
-    if (local.length) return local;
-    return safeList(med && med.web_alternatives).map((item) => (item && item.name) || item).filter(Boolean);
-  }
-
   function pipelineSummary(pipeline) {
     if (!pipeline || typeof pipeline !== "object") return "";
     const parts = [];
@@ -91,8 +65,6 @@
     setText,
     renderChips,
     formatPackAndManufacturer,
-    alternativeLabel,
-    alternativeNames,
     pipelineSummary,
     showBanner,
     errorMessage,

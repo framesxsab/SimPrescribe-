@@ -55,61 +55,16 @@ def test_patient_entered_line_pdf_requires_pharmacist_source_verification():
     assert "A pharmacist must verify it against the original prescription" in text
 
 
-def test_build_pdf_report_renders_web_alternatives_row():
-    import re
-
-    import fitz
-
-    analysis = {
-        "id": "report-web",
-        "patient_name": "N/A",
-        "doctor_name": "N/A",
-        "date": "N/A",
-        "ocr_confidence": 0.9,
-        "provider": "fallback",
-        "medications": [
-            {
-                "name": "Oksar",
-                "type": "Tablet",
-                "dosage": "10 mg",
-                "frequency": "once daily",
-                "duration": "2 weeks",
-                "insight": "Use exactly as prescribed.",
-                "requires_review": True,
-                "review_reasons": ["Alternative reference candidates were sourced from a model/web search and must be verified by a prescriber."],
-                "source": "OCR only",
-                "composition": "",
-                "substitutes": [],
-                "uses": [],
-                "side_effects": [],
-                "web_alternatives": [
-                    {"name": "Montair 10 Tablet", "source": "web", "provider": "duckduckgo", "url": "https://example.com/montair"},
-                ],
-            }
-        ],
-    }
-    pdf_bytes = build_pdf_report(analysis, "SimpliScribe")
-    document = fitz.open(stream=pdf_bytes, filetype="pdf")
-    try:
-        text = " ".join(page.get_text() for page in document)
-    finally:
-        document.close()
-    normalized = re.sub(r"\s+", " ", text).upper()
-    assert "MONT AIR" not in normalized
-    assert "MONTAIR 10 TABLET" in normalized
-    assert "VERIFIED BY A PRESCRIBER" in normalized
-
-
-def test_build_pdf_report_explains_disabled_web_lookup():
+def test_build_pdf_report_renders_local_substitutes_and_pipeline_metadata():
     import re
     import fitz
 
     analysis = {
-        "id": "report-disabled",
+        "id": "report-local-subs",
         "patient_name": "N/A",
         "doctor_name": "N/A",
         "date": "N/A",
-        "pipeline": {"requested_provider": "huggingface", "used_provider": "fallback", "degraded": True, "error_code": "PROVIDER_FAILED"},
+        "pipeline": {"requested_provider": "endpoint", "used_provider": "fallback", "degraded": True, "error_code": "PROVIDER_FAILED"},
         "medications": [
             {
                 "name": "Imaginarin",
@@ -118,15 +73,7 @@ def test_build_pdf_report_explains_disabled_web_lookup():
                 "frequency": "twice daily",
                 "duration": "7 days",
                 "requires_review": True,
-                "substitutes": [],
-                "web_alternatives": [],
-                "alternatives_lookup": {
-                    "local_count": 0,
-                    "web_enabled": False,
-                    "web_ran": False,
-                    "web_count": 0,
-                    "skipped_reason": "lookup_disabled",
-                },
+                "substitutes": ["GenericAlt 25"],
             }
         ],
     }
@@ -137,7 +84,7 @@ def test_build_pdf_report_explains_disabled_web_lookup():
     finally:
         document.close()
     normalized = re.sub(r"\s+", " ", text).upper()
-    assert "WEB/MODEL LOOKUP WAS OFF" in normalized
+    assert "GENERICALT 25" in normalized
     assert "USED PROVIDER" in normalized
     assert "FALLBACK" in normalized
     assert "PROVIDER_FAILED" in normalized

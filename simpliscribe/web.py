@@ -112,7 +112,6 @@ async def render_dashboard(request: Request, templates) -> HTMLResponse:
             "recent_analyses": load_history(owner)[:5],
             "max_upload_mb": settings.max_upload_mb,
             "app_name": settings.app_name,
-            "alternatives_enabled": settings.alternatives_enabled,
             **public_user_context(request),
         },
     )
@@ -183,7 +182,6 @@ async def render_details(request: Request, analysis_id: str, templates) -> HTMLR
             {
                 "analysis": analysis,
                 "app_name": settings.app_name,
-                "alternatives_enabled": settings.alternatives_enabled,
                 "can_edit": can_edit,
                 "show_patient_marketplace": show_patient_marketplace,
                 "breadcrumbs": breadcrumbs,

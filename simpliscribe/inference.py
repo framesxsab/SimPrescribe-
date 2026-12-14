@@ -736,9 +736,6 @@ def reject_conflicting_references(medication: dict[str, Any], entry: MedicineEnt
     if conflict or (medication.get("reference_strength_conflict") and not verified):
         medication.update(dataset_payload(None, include_optional=False))
         medication["insight"] = build_insight(None, str(medication.get("frequency") or "Refer to prescription"), str(medication.get("duration") or "N/A"), str(medication.get("type") or "Medication"))
-        medication["web_alternatives"] = []
-        medication.pop("alternatives_lookup", None)
-        medication.pop("alternatives_status", None)
         medication["reference_strength_conflict"] = True
         if REFERENCE_STRENGTH_REVIEW_REASON not in reasons:
             reasons.append(REFERENCE_STRENGTH_REVIEW_REASON)
@@ -1097,27 +1094,19 @@ def enrich_medications(medications: list[dict[str, Any]]) -> list[dict[str, Any]
         match = find_medicine_match(name)
         entry = match.entry if match else None
         normalized.append(
-            _attach_alternatives(
-                build_medication_record(
-                    name=name,
-                    category=str(medication.get("category") or "General"),
-                    medication_type=str(medication.get("type") or "Medication"),
-                    dosage=str(medication.get("dosage") or "N/A"),
-                    frequency=str(medication.get("frequency") or "N/A"),
-                    duration=str(medication.get("duration") or "N/A"),
-                    insight=str(medication.get("insight") or DEFAULT_INSIGHT),
-                    entry=entry,
-                    match=match,
-                )
+            build_medication_record(
+                name=name,
+                category=str(medication.get("category") or "General"),
+                medication_type=str(medication.get("type") or "Medication"),
+                dosage=str(medication.get("dosage") or "N/A"),
+                frequency=str(medication.get("frequency") or "N/A"),
+                duration=str(medication.get("duration") or "N/A"),
+                insight=str(medication.get("insight") or DEFAULT_INSIGHT),
+                entry=entry,
+                match=match,
             )
         )
     return normalized
-
-
-def _attach_alternatives(payload: dict[str, Any]) -> dict[str, Any]:
-    from .alternatives import attach_alternative_candidates  # deferred to avoid circular import
-
-    return attach_alternative_candidates(payload, allow_web=False)
 
 
 def refine_model_medications(raw_text: str, medications: list[dict[str, Any]]) -> list[dict[str, Any]]:
