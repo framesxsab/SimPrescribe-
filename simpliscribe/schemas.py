@@ -160,4 +160,17 @@ def analysis_output_contract(record: Mapping[str, Any]) -> dict[str, Any]:
     payload["pipeline"] = dict(pipeline) if isinstance(pipeline, dict) else {}
     payload["pipeline"]["human_review_required"] = True
     payload.setdefault("review_status", "needs_review")
+    try:
+        page_count = max(1, int(payload.get("page_count") or 1))
+    except (TypeError, ValueError):
+        page_count = 1
+    ocr_lines = payload.get("ocr_lines")
+    if isinstance(ocr_lines, list):
+        for line in ocr_lines:
+            if isinstance(line, Mapping):
+                try:
+                    page_count = max(page_count, int(line.get("page_index") or 0) + 1)
+                except (TypeError, ValueError):
+                    continue
+    payload["page_count"] = page_count
     return payload

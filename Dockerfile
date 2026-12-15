@@ -33,6 +33,7 @@ COPY . .
 RUN python -m simpliscribe.build_lexicon_index
 
 RUN addgroup --system app && adduser --system --ingroup app app \
+    && mkdir -p /app/uploads /app/storage/prescriptions \
     && chown -R app:app /app
 
 USER app

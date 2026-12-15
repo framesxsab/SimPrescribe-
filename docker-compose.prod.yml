@@ -14,14 +14,17 @@ services:
       ADMIN_EMAIL: ${ADMIN_EMAIL:?ADMIN_EMAIL must be set}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD must be set}
       INFERENCE_PROVIDER: fallback
+      PRESCRIPTION_STORAGE_DIR: /app/storage/prescriptions
+      TRUST_PROXY_HEADERS: "true"
       MAX_UPLOAD_MB: "10"
       REQUEST_TIMEOUT_SECONDS: "60"
+    command: ["sh", "-c", "alembic upgrade head && exec uvicorn app:app --host 0.0.0.0 --port 7860"]
     depends_on:
       db:
         condition: service_healthy
     volumes:
       - simpliscribe_uploads:/app/uploads
-      - simpliscribe_data:/app/data
+      - simpliscribe_prescriptions:/app/storage/prescriptions
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:7860/api/live').read()\""]
       interval: 15s
@@ -65,5 +68,5 @@ services:
 
 volumes:
   simpliscribe_uploads:
-  simpliscribe_data:
+  simpliscribe_prescriptions:
   postgres_data:

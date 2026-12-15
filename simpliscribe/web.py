@@ -11,8 +11,8 @@ from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any, Mapping
 from urllib.parse import quote
-from typing import Any
 
 import fitz
 from fastapi import HTTPException, Request, UploadFile
@@ -20,7 +20,11 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from .config import settings
 from .consensus import normalize_consensus_mode, run_consensus_pipeline
-from .inference import hydrate_medication_references, reject_conflicting_references, structure_medications
+from .inference import (
+    hydrate_medication_references,
+    reevaluate_medications,
+    structure_medications,
+)
 from .ocr import PDF_RENDER_SCALE, extract_ocr_result, get_ocr_state, ocr_analysis_id, validate_document
 from .reporting import build_pdf_report
 from .schemas import analysis_output_contract
@@ -162,12 +166,14 @@ async def render_details(request: Request, analysis_id: str, templates) -> HTMLR
             hydrate_medication_references, analysis.get("medications") or []
         )
     has_source_image = _has_accessible_source_image(analysis_id, owner)
+    page_count = _resolve_source_page_count(analysis, analysis_id, owner)
     ocr_lines = analysis.get("ocr_lines") or []
     has_provenance_canvas = bool(has_source_image and ocr_lines)
     provenance_json = ""
     if has_provenance_canvas:
         provenance_payload = {
             "analysisId": analysis_id,
+            "pageCount": page_count,
             "imageWidth": analysis.get("image_width"),
             "imageHeight": analysis.get("image_height"),
             "ocrLines": ocr_lines,
@@ -205,6 +211,7 @@ async def render_details(request: Request, analysis_id: str, templates) -> HTMLR
                 "can_edit": can_edit,
                 "has_source_image": has_source_image,
                 "has_provenance_canvas": has_provenance_canvas,
+                "page_count": page_count,
                 "provenance_json": provenance_json,
                 "breadcrumbs": breadcrumbs,
                 **public_user_context(request),
@@ -366,6 +373,7 @@ async def retry_processing(request: Request, analysis_id: str, *, allow_uploaded
                 record["image_height"] = ocr_result.image_height
             if getattr(ocr_result, "image_quality", None) is not None:
                 record["image_quality"] = dict(ocr_result.image_quality)
+            record["page_count"] = max(1, int(getattr(ocr_result, "page_count", 1) or 1))
             if not ocr_result.text.strip():
                 if consensus_mode == "ocr_only":
                     raise ValueError("Unreadable prescription")
@@ -474,6 +482,40 @@ async def retry_processing(request: Request, analysis_id: str, *, allow_uploaded
         return JSONResponse(status_code=503, content={"analysis_id": analysis_id, "error_code": record["error_code"]})
 
 
+def _validate_medication_edits(analysis: Mapping[str, Any], medications: Any) -> list[dict[str, Any]]:
+    if not isinstance(medications, list) or len(medications) > 50:
+        raise HTTPException(status_code=400, detail="Invalid medications payload.")
+    existing = analysis.get("medications") or []
+    validated: list[dict[str, Any]] = []
+    for index, correction in enumerate(medications):
+        if not isinstance(correction, dict) or index >= len(existing):
+            raise HTTPException(status_code=400, detail="Invalid medication correction.")
+        validated.append(correction)
+    return validated
+
+
+async def preview_review_analysis(request: Request, analysis_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    require_user(request)
+    owner = owner_id(request)
+    verify_csrf(request, request.headers.get("X-CSRF-Token"))
+    analysis = get_analysis_record(analysis_id, owner)
+    if analysis is None:
+        raise HTTPException(status_code=404, detail="Analysis not found.")
+    raw_medications = payload.get("medications")
+    if raw_medications is None:
+        raise HTTPException(status_code=400, detail="Medications payload is required.")
+    validated = _validate_medication_edits(analysis, raw_medications)
+    reevaluated = await asyncio.to_thread(
+        reevaluate_medications, analysis.get("medications") or [], validated
+    )
+    return {
+        "analysis_id": analysis_id,
+        "medications": reevaluated["medications"],
+        "duplicate_salts": reevaluated["duplicate_salts"],
+        "duplicate_salt_warnings": reevaluated["duplicate_salt_warnings"],
+    }
+
+
 async def review_analysis(request: Request, analysis_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     require_user(request)
     owner = owner_id(request)
@@ -495,18 +537,26 @@ async def review_analysis(request: Request, analysis_id: str, payload: dict[str,
         "medications": deepcopy(analysis.get("medications") or []),
     })
     medications = payload.get("medications")
+    validated_edits: list[dict[str, Any]] | None = None
     if medications is not None:
-        if not isinstance(medications, list) or len(medications) > 50:
-            raise HTTPException(status_code=400, detail="Invalid medications payload.")
-        allowed = {"name", "type", "dosage", "frequency", "duration"}
-        for index, correction in enumerate(medications):
-            if not isinstance(correction, dict) or index >= len(analysis.get("medications", [])):
-                raise HTTPException(status_code=400, detail="Invalid medication correction.")
-            for field in allowed:
-                if field in correction:
-                    analysis["medications"][index][field] = str(correction[field]).strip()[:500]
-    for medication in analysis.get("medications") or []:
-        reject_conflicting_references(medication)
+        validated_edits = _validate_medication_edits(analysis, medications)
+    reevaluated = await asyncio.to_thread(
+        reevaluate_medications, analysis.get("medications") or [], validated_edits
+    )
+    analysis["medications"] = reevaluated["medications"]
+    analysis["duplicate_salts"] = reevaluated["duplicate_salts"]
+    analysis["duplicate_salt_warnings"] = reevaluated["duplicate_salt_warnings"]
+    pipeline = dict(analysis.get("pipeline") or {})
+    pipeline["human_review_required"] = True
+    if reevaluated["duplicate_salts"]:
+        pipeline["duplicate_salts"] = reevaluated["duplicate_salts"]
+    else:
+        pipeline.pop("duplicate_salts", None)
+    if reevaluated["duplicate_salt_warnings"]:
+        pipeline["duplicate_salt_warnings"] = reevaluated["duplicate_salt_warnings"]
+    else:
+        pipeline.pop("duplicate_salt_warnings", None)
+    analysis["pipeline"] = pipeline
     analysis["review_status"] = status
     if status in {"confirmed", "corrected"}:
         analysis["prescription_state"] = "confirmed"
@@ -528,6 +578,9 @@ async def review_analysis(request: Request, analysis_id: str, payload: dict[str,
         "review_status": status,
         "reviewed_at": analysis["reviewed_at"],
         "review_version": len(review_versions),
+        "medications": analysis["medications"],
+        "duplicate_salts": analysis["duplicate_salts"],
+        "duplicate_salt_warnings": analysis["duplicate_salt_warnings"],
     }
 
 
@@ -556,6 +609,31 @@ def _has_accessible_source_image(analysis_id: str, owner: str) -> bool:
         return False
     path = (settings.prescription_storage_dir / source["storage_name"]).resolve()
     return path.parent == settings.prescription_storage_dir.resolve() and path.is_file()
+
+
+def _resolve_source_page_count(analysis: Mapping[str, Any], analysis_id: str, owner: str) -> int:
+    try:
+        page_count = max(1, int(analysis.get("page_count") or 1))
+    except (TypeError, ValueError):
+        page_count = 1
+    for line in analysis.get("ocr_lines") or []:
+        if isinstance(line, Mapping):
+            try:
+                page_count = max(page_count, int(line.get("page_index") or 0) + 1)
+            except (TypeError, ValueError):
+                continue
+    source = get_prescription_file(analysis_id)
+    if source and not _is_source_expired(source) and (not settings.authentication_enabled or source["owner_id"] == owner):
+        path = (settings.prescription_storage_dir / source["storage_name"]).resolve()
+        if path.parent == settings.prescription_storage_dir.resolve() and path.is_file():
+            if path.suffix.lower() == ".pdf" or str(source.get("content_type") or "").lower() == "application/pdf":
+                try:
+                    with fitz.open(path) as document:
+                        if document.page_count > 0:
+                            page_count = max(page_count, int(document.page_count))
+                except Exception:
+                    pass
+    return page_count
 
 
 def _resolve_authorized_source(request: Request, analysis_id: str) -> tuple[dict[str, Any], dict[str, Any], Path]:
@@ -588,31 +666,51 @@ async def prescription_source(request: Request, analysis_id: str) -> FileRespons
     )
 
 
-async def prescription_source_image(request: Request, analysis_id: str) -> Response:
+async def prescription_source_image(request: Request, analysis_id: str, page: int = 0) -> Response:
+    if page < 0:
+        raise HTTPException(status_code=400, detail="Page index must be a non-negative integer.")
     user, source, path = _resolve_authorized_source(request, analysis_id)
     suffix = path.suffix.lower()
     if suffix == ".pdf" or str(source.get("content_type") or "").lower() == "application/pdf":
         with fitz.open(path) as document:
             if document.page_count == 0:
                 raise HTTPException(status_code=404, detail="Prescription source has no pages.")
-            page = document.load_page(0)
-            pixmap = page.get_pixmap(matrix=fitz.Matrix(PDF_RENDER_SCALE, PDF_RENDER_SCALE), alpha=False)
+            if page >= document.page_count:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Page {page} is out of range for {document.page_count}-page document.",
+                )
+            total_pages = int(document.page_count)
+            pdf_page = document.load_page(page)
+            pixmap = pdf_page.get_pixmap(matrix=fitz.Matrix(PDF_RENDER_SCALE, PDF_RENDER_SCALE), alpha=False)
             png_bytes = pixmap.tobytes("png")
-        append_audit_event(str(uuid.uuid4()), user["id"], "prescription_source_image_viewed", analysis_id)
+        append_audit_event(str(uuid.uuid4()), user["id"], "prescription_source_image_viewed", analysis_id, page=page)
         return Response(
             content=png_bytes,
             media_type="image/png",
-            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+            headers={
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+                "X-Page-Count": str(total_pages),
+                "X-Page-Index": str(page),
+            },
         )
 
+    if page != 0:
+        raise HTTPException(status_code=404, detail="Page index out of range for single-page image.")
     safe_media_type = _SAFE_IMAGE_MEDIA_TYPES.get(suffix)
     if not safe_media_type:
         raise HTTPException(status_code=415, detail="Unsupported prescription image format.")
-    append_audit_event(str(uuid.uuid4()), user["id"], "prescription_source_image_viewed", analysis_id)
+    append_audit_event(str(uuid.uuid4()), user["id"], "prescription_source_image_viewed", analysis_id, page=0)
     return FileResponse(
         path,
         media_type=safe_media_type,
-        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            "X-Page-Count": "1",
+            "X-Page-Index": "0",
+        },
     )
 
 

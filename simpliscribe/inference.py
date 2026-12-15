@@ -2,6 +2,7 @@ import csv
 import json
 import logging
 import re
+from copy import deepcopy
 from dataclasses import dataclass
 from decimal import Decimal
 from functools import lru_cache
@@ -18,7 +19,7 @@ from .entity_linker import (
     link_medication_candidate,
 )
 from .schemas import build_pipeline_metadata, coerce_extraction_result, empty_extraction_result
-from .sig_compiler import _extract_numeric_slots, compile_sig
+from .sig_compiler import _extract_numeric_slots, _parse_duration_days, compile_sig
 
 logger = logging.getLogger(__name__)
 _lexicon_lock = Lock()
@@ -1373,12 +1374,19 @@ def _normalize_ocr_line_entry(item: Any, fallback_index: int) -> dict[str, Any]:
         text = str(item.get("text") or "")
         conf_val = item.get("confidence")
         bbox = item.get("bbox")
+        raw_page = item.get("page_index")
     else:
         raw_idx = getattr(item, "line_index", None)
         line_index = int(raw_idx) if raw_idx is not None else fallback_index
         text = str(getattr(item, "text", "") or "")
         conf_val = getattr(item, "confidence", None)
         bbox = getattr(item, "bbox", None)
+        raw_page = getattr(item, "page_index", 0)
+
+    try:
+        page_index = max(0, int(raw_page or 0))
+    except (TypeError, ValueError):
+        page_index = 0
 
     norm_bbox: list[float] | None = None
     if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
@@ -1401,6 +1409,7 @@ def _normalize_ocr_line_entry(item: Any, fallback_index: int) -> dict[str, Any]:
         "text": text,
         "confidence": confidence,
         "bbox": norm_bbox,
+        "page_index": page_index,
     }
 
 
@@ -1744,3 +1753,150 @@ def structure_medications(raw_text: str, *, ocr_lines: Sequence[Any] | None = No
             )
 
     return _heuristic_result(raw_text, requested_provider=provider, warnings=[], ocr_lines=ocr_lines)
+
+
+EDITABLE_MEDICATION_FIELDS = ("name", "type", "dosage", "frequency", "duration")
+
+
+def reevaluate_medications(
+    medications: Sequence[Mapping[str, Any]],
+    edits: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Re-run entity linking, LASA salt guard, sig compilation, and duplicate-salt checks on edited rows."""
+    evaluated: list[dict[str, Any]] = []
+    fallback_compositions: list[str] = []
+    persistent_index = load_persistent_lexicon_index()
+    memory_lexicon = None if persistent_index is not None else load_medicine_lexicon()
+
+    for idx, base_row in enumerate(medications):
+        med = deepcopy(dict(base_row))
+        orig_name = str(med.get("name") or "").strip()
+        orig_duration = str(med.get("duration") or "").strip()
+
+        duration_edited = False
+        if edits is not None and idx < len(edits):
+            edit = edits[idx]
+            if isinstance(edit, Mapping):
+                for field in EDITABLE_MEDICATION_FIELDS:
+                    if field in edit:
+                        new_val = str(edit[field]).strip()[:500]
+                        if field == "duration" and new_val != orig_duration:
+                            duration_edited = True
+                        med[field] = new_val
+
+        typed_name = str(med.get("name") or "").strip()
+        typed_type = str(med.get("type") or "Medication").strip() or "Medication"
+        typed_dosage = str(med.get("dosage") or "N/A").strip() or "N/A"
+        typed_frequency = str(med.get("frequency") or "Refer to prescription").strip() or "Refer to prescription"
+        typed_duration = str(med.get("duration") or "N/A").strip() or "N/A"
+
+        norm_type = normalize_medication_type(typed_type, None)
+        norm_dosage = normalize_dosage_value(typed_dosage, norm_type)
+        name_changed = normalize_text(typed_name) != normalize_text(orig_name)
+
+        match = (
+            find_medicine_match(typed_name, dosage=norm_dosage, dosage_form=norm_type)
+            if typed_name
+            else None
+        )
+        entry = match.entry if match else None
+
+        if entry is not None:
+            med.update(dataset_payload(entry, match, include_optional=False))
+            med["category"] = entry.category.title() if entry.category else (med.get("category") or "General")
+            med["match_method"] = match.method if match is not None else "exact"
+            med["match_score"] = round(float(match.confidence), 4) if match is not None else 1.0
+            if name_changed:
+                for opt_field in OPTIONAL_REFERENCE_FIELDS:
+                    med[opt_field] = []
+                med.pop("reference_strength_conflict", None)
+        else:
+            if name_changed or not med.get("composition"):
+                med.update(dataset_payload(None, include_optional=False))
+                med.pop("reference_strength_conflict", None)
+            med["match_method"] = "unmatched"
+            med["match_score"] = 0.0
+
+        lasa_comp = entry.composition if entry is not None else str(med.get("composition") or "")
+        lasa_info = check_lasa_risk(
+            typed_name,
+            lasa_comp,
+            matched_alias=match.matched_alias if match is not None else "",
+            match_method=str(med.get("match_method") or "exact"),
+            index=persistent_index,
+            lexicon=memory_lexicon,
+        )
+        med["lasa_risk"] = bool(lasa_info["lasa_risk"])
+        med["lasa_neighbors"] = list(lasa_info["lasa_neighbors"])
+
+        freq_has_dur = _parse_duration_days(typed_frequency) is not None
+        dur_has_dur = _parse_duration_days(typed_duration) is not None
+        effective_duration = (
+            typed_frequency
+            if (freq_has_dur and (not dur_has_dur or not duration_edited))
+            else typed_duration
+        )
+
+        compiled_sig, dosing_flags = compile_sig(
+            frequency=typed_frequency,
+            duration=effective_duration,
+            raw_text=typed_frequency,
+            dosage=typed_dosage,
+            dosage_form=norm_type,
+            medication_name=typed_name,
+            composition=lasa_comp,
+            therapeutic_class=entry.therapeutic_class if entry else str(med.get("therapeutic_class") or ""),
+            category=str(med.get("category") or "General"),
+        )
+        med["sig"] = compiled_sig
+        med["dosing_flags"] = dosing_flags
+
+        review_reasons: list[str] = []
+        if not typed_name or typed_name == "Unknown medication" or entry is None:
+            review_reasons.append("Medicine name was not confirmed against the reference datasets.")
+        elif med.get("match_method") != "exact":
+            review_reasons.append("Medicine name was fuzzy-matched from OCR text and must be confirmed.")
+        if norm_dosage == "N/A":
+            review_reasons.append("Dosage was not captured.")
+        if effective_duration in {"", "N/A"} and compiled_sig.get("duration_days") is None:
+            review_reasons.append("Duration was not captured.")
+        if (
+            not compiled_sig.get("is_sos")
+            and not compiled_sig.get("is_stat")
+            and not compiled_sig.get("daily_units")
+        ):
+            review_reasons.append("Frequency was not captured.")
+        if med["lasa_risk"]:
+            top_neighbors = ", ".join(item["name"] for item in med["lasa_neighbors"][:2])
+            review_reasons.append(f"Look-alike/sound-alike (LASA) risk: verify against {top_neighbors}.")
+        for flag in dosing_flags:
+            if flag not in review_reasons:
+                review_reasons.append(flag)
+
+        med["review_reasons"] = review_reasons
+        med["requires_review"] = bool(review_reasons) or med.get("match_method") != "exact"
+
+        # Capture true active composition BEFORE reject_conflicting_references may blank display composition.
+        fallback_comp = entry.composition if entry is not None else str(med.get("composition") or "")
+        reject_conflicting_references(med, entry)
+
+        if name_changed or not med.get("insight"):
+            med["insight"] = build_insight(
+                entry if not med.get("reference_strength_conflict") else None,
+                normalize_frequency_value(typed_frequency),
+                normalize_duration_value(typed_duration),
+                norm_type,
+            )
+
+        evaluated.append(med)
+        fallback_compositions.append(fallback_comp)
+
+    duplicate_salts, duplicate_salt_warnings = detect_duplicate_salts(
+        evaluated,
+        fallback_compositions=fallback_compositions,
+    )
+    return {
+        "medications": evaluated,
+        "duplicate_salts": duplicate_salts,
+        "duplicate_salt_warnings": duplicate_salt_warnings,
+    }

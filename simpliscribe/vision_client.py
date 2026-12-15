@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 import cv2
 import fitz
@@ -79,34 +79,36 @@ def resolve_vision_endpoint_url(base_url: str) -> str:
     return f"{cleaned}/v1/chat/completions"
 
 
-def _load_pil_rgb(*, file_path: Path | None = None, image_bgr: np.ndarray | None = None) -> Image.Image:
+def _load_pil_rgb_pages(
+    *,
+    file_path: Path | None = None,
+    image_bgr: np.ndarray | None = None,
+    max_pages: int = 3,
+) -> list[Image.Image]:
     if image_bgr is not None and image_bgr.size > 0:
         rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB) if image_bgr.ndim == 3 else cv2.cvtColor(image_bgr, cv2.COLOR_GRAY2RGB)
-        return Image.fromarray(rgb)
+        return [Image.fromarray(rgb)]
 
     if file_path is None:
         raise ValueError("Either file_path or image_bgr must be provided.")
 
     if file_path.suffix.lower() == ".pdf":
+        page_limit = max(1, int(max_pages))
         with fitz.open(file_path) as document:
             if document.page_count == 0:
                 raise ValueError("PDF document contains no pages.")
-            page = document.load_page(0)
-            pixmap = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
-            return Image.frombytes("RGB", [pixmap.width, pixmap.height], pixmap.samples)
+            pages: list[Image.Image] = []
+            for page_index in range(min(document.page_count, page_limit)):
+                page = document.load_page(page_index)
+                pixmap = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+                pages.append(Image.frombytes("RGB", [pixmap.width, pixmap.height], pixmap.samples))
+            return pages
 
     with Image.open(file_path) as img:
-        return img.convert("RGB")
+        return [img.convert("RGB")]
 
 
-def encode_document_for_vision(
-    *,
-    file_path: Path | None = None,
-    image_bgr: np.ndarray | None = None,
-    max_dim: int = MAX_VISION_IMAGE_DIM,
-) -> str:
-    """Encode an image or PDF page 1 as a bounded-resolution JPEG data URI."""
-    image = _load_pil_rgb(file_path=file_path, image_bgr=image_bgr)
+def _encode_pil_image_to_data_uri(image: Image.Image, *, max_dim: int = MAX_VISION_IMAGE_DIM) -> str:
     width, height = image.size
     longest = max(width, height)
     if longest > max_dim and max_dim > 0:
@@ -120,21 +122,39 @@ def encode_document_for_vision(
     return f"data:image/jpeg;base64,{encoded}"
 
 
-def build_vision_request_payload(data_uri: str, model: str) -> dict[str, Any]:
+def encode_document_for_vision(
+    *,
+    file_path: Path | None = None,
+    image_bgr: np.ndarray | None = None,
+    max_dim: int = MAX_VISION_IMAGE_DIM,
+    max_pages: int | None = None,
+) -> list[str]:
+    """Encode an image or up to `max_pages` PDF pages as bounded-resolution JPEG data URIs."""
+    page_limit = max(1, int(max_pages if max_pages is not None else getattr(settings, "vision_max_pages", 3)))
+    pages = _load_pil_rgb_pages(file_path=file_path, image_bgr=image_bgr, max_pages=page_limit)
+    return [_encode_pil_image_to_data_uri(page_image, max_dim=max_dim) for page_image in pages]
+
+
+def build_vision_request_payload(data_uris: str | Sequence[str], model: str) -> dict[str, Any]:
     """Build a standard OpenAI-compatible `/v1/chat/completions` vision payload."""
+    if isinstance(data_uris, str):
+        uris = [data_uris] if data_uris.strip() else []
+    else:
+        uris = [str(uri) for uri in data_uris if str(uri).strip()]
+    if not uris:
+        raise ValueError("At least one image data URI is required.")
+
+    content_blocks: list[dict[str, Any]] = [{"type": "text", "text": VISION_USER_PROMPT}]
+    for uri in uris:
+        content_blocks.append({"type": "image_url", "image_url": {"url": uri}})
+
     payload: dict[str, Any] = {
         "temperature": 0.0,
         "max_tokens": 1024,
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": VISION_SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": VISION_USER_PROMPT},
-                    {"type": "image_url", "image_url": {"url": data_uri}},
-                ],
-            },
+            {"role": "user", "content": content_blocks},
         ],
     }
     if str(model or "").strip():
@@ -210,6 +230,7 @@ def extract_medications_with_vision(
     api_key: str | None = None,
     model: str | None = None,
     timeout_seconds: float | None = None,
+    max_pages: int | None = None,
 ) -> VisionExtractionResult:
     """Invoke an OpenAI-compatible Vision-LLM endpoint with strict fail-open degradation."""
     started = time.perf_counter()
@@ -224,7 +245,11 @@ def extract_medications_with_vision(
         )
 
     try:
-        data_uri = encode_document_for_vision(file_path=file_path, image_bgr=image_bgr)
+        data_uris = encode_document_for_vision(
+            file_path=file_path,
+            image_bgr=image_bgr,
+            max_pages=max_pages,
+        )
     except Exception:
         elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
         logger.warning("stage=vision_extract status=error error_code=VISION_IMAGE_ENCODE_FAILED duration_ms=%s", elapsed_ms)
@@ -242,7 +267,7 @@ def extract_medications_with_vision(
     headers = {"Content-Type": "application/json"}
     if secret:
         headers["Authorization"] = f"Bearer {secret}"
-    payload = build_vision_request_payload(data_uri, resolved_model)
+    payload = build_vision_request_payload(data_uris, resolved_model)
 
     try:
         with httpx.Client(timeout=timeout) as client:
