@@ -66,7 +66,10 @@ def test_vision_endpoint_url_and_payload_formatting(tmp_path):
     assert resolve_vision_endpoint_url("https://api.example.com/v1/chat/completions") == "https://api.example.com/v1/chat/completions"
 
     png_path = _create_sample_png(tmp_path / "rx.png", size=(2400, 1600))
-    data_uri = encode_document_for_vision(file_path=png_path)
+    data_uris = encode_document_for_vision(file_path=png_path)
+    assert isinstance(data_uris, list)
+    assert len(data_uris) == 1
+    data_uri = data_uris[0]
     assert data_uri.startswith("data:image/jpeg;base64,")
 
     import base64
@@ -75,7 +78,7 @@ def test_vision_endpoint_url_and_payload_formatting(tmp_path):
     decoded = Image.open(BytesIO(base64.b64decode(data_uri.split(",", 1)[1])))
     assert max(decoded.size) <= MAX_VISION_IMAGE_DIM
 
-    payload = build_vision_request_payload(data_uri, "Qwen/Qwen2.5-VL-7B-Instruct")
+    payload = build_vision_request_payload(data_uris, "Qwen/Qwen2.5-VL-7B-Instruct")
     assert payload["model"] == "Qwen/Qwen2.5-VL-7B-Instruct"
     assert payload["response_format"] == {"type": "json_object"}
     assert payload["messages"][1]["content"][1]["image_url"]["url"] == data_uri

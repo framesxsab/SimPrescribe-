@@ -83,7 +83,7 @@ jobs:
           cache-to: type=gha,mode=min
 
   postgres-recovery:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     services:
       postgres:
@@ -113,7 +113,9 @@ jobs:
       - name: Install migration and client tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y postgresql-client
+          sudo apt-get install -y postgresql-client-16
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+          /usr/lib/postgresql/16/bin/pg_dump --version && /usr/lib/postgresql/16/bin/pg_restore --version
           pip install "alembic==1.19.1" "SQLAlchemy==2.0.51" "psycopg[binary]==3.3.4" "python-dotenv==1.2.2" "pytest==9.0.2"
       - name: Run ops recovery runbook tests
         run: pytest -q --noconftest -o addopts="" -m ops tests/test_recovery_runbook.py

@@ -36,11 +36,10 @@
         {% endif %}
       </div>
 
-      {% if pipeline.duplicate_salt_warnings %}
-      <div id="duplicate-salt-banner" role="alert" class="mb-6 rounded-2xl border border-rose-300 bg-rose-50 px-5 py-4 text-sm text-rose-900">
+      <div id="duplicate-salt-banner" role="alert" class="mb-6 rounded-2xl border border-rose-300 bg-rose-50 px-5 py-4 text-sm text-rose-900"{% if not pipeline.duplicate_salt_warnings %} hidden{% endif %}>
         <strong>Duplicate active ingredient detected — verify with pharmacist/clinician.</strong>
-        <ul class="mt-2 list-disc space-y-1 pl-5 text-xs">
-          {% for dup in pipeline.duplicate_salt_warnings %}
+        <ul id="duplicate-salt-list" class="mt-2 list-disc space-y-1 pl-5 text-xs">
+          {% for dup in pipeline.duplicate_salt_warnings or [] %}
           <li>
             <span class="font-bold">{{ dup.display_salt }}</span>
             shared across:
@@ -49,7 +48,6 @@
           {% endfor %}
         </ul>
       </div>
-      {% endif %}
 
         <!-- Page Header -->
         <div class="mb-8 flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
@@ -131,11 +129,18 @@
                         <button type="button" id="bbox-zoom-in" class="bbox-btn" aria-label="Zoom in">+</button>
                         <button type="button" id="bbox-zoom-reset" class="bbox-btn" aria-label="Reset zoom to fit">Reset Fit</button>
                     </div>
+                    {% if page_count > 1 %}
+                    <div class="bbox-toolbar-group bbox-page-controls" role="group" aria-label="Document pages">
+                        <button type="button" id="bbox-page-prev" class="bbox-btn" aria-label="Previous page" disabled>Previous</button>
+                        <span id="bbox-page-readout" class="bbox-page-readout" aria-live="polite">Page 1 of {{ page_count }}</span>
+                        <button type="button" id="bbox-page-next" class="bbox-btn" aria-label="Next page">Next</button>
+                    </div>
+                    {% endif %}
                     <button type="button" id="bbox-toggle-ocr" class="bbox-btn bbox-btn-toggle" aria-pressed="false">All OCR Lines</button>
                 </div>
                 <div id="bbox-viewport" class="bbox-viewport" tabindex="0" aria-label="Prescription scan viewport">
                     <div id="bbox-stage" class="bbox-stage">
-                        <img id="bbox-source-img" src="/api/analyses/{{ analysis.id }}/source-image" alt="Uploaded prescription scan for {{ analysis.filename }}" class="bbox-source-img"/>
+                        <img id="bbox-source-img" src="/api/analyses/{{ analysis.id }}/source-image?page=0" alt="Uploaded prescription scan for {{ analysis.filename }}" class="bbox-source-img"/>
                         <svg id="bbox-overlay" class="bbox-overlay" viewBox="0 0 1000 1000" preserveAspectRatio="none" role="group" aria-label="Detected medication and OCR regions"></svg>
                     </div>
                 </div>
@@ -168,8 +173,8 @@
                                 {% for med in analysis.medications %}
                                 <tr class="med-sync-row hover:bg-slate-50/60 transition-colors" data-med-index="{{ loop.index0 }}" tabindex="0">
                                     <td data-label="Medicine" class="px-6 py-4 align-top">
-                                        <div class="font-bold text-slate-900 text-sm">{{ med.name }}</div>
-                                        <div class="text-[10px] uppercase tracking-wide font-semibold text-slate-500 mt-0.5">{{ med.type }}</div>
+                                        <div class="font-bold text-slate-900 text-sm" data-live-name>{{ med.name }}</div>
+                                        <div class="text-[10px] uppercase tracking-wide font-semibold text-slate-500 mt-0.5" data-live-type>{{ med.type }}</div>
                                         {% if med.match_method == 'fuzzy_ocr' and med.raw_extracted_name %}
                                         <div class="mt-1 text-[10px] text-slate-600">OCR text: {{ med.raw_extracted_name }}</div>
                                         {% endif %}
@@ -189,19 +194,21 @@
                                             {% endfor %}
                                         </div>
                                         {% endif %}
+                                        <div data-live-lasa>
                                         {% if med.lasa_risk %}
                                         <div class="mt-1.5 inline-block rounded-md border border-amber-300 bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
                                           LASA risk{% if med.lasa_neighbors %}: verify vs {% for neighbor in med.lasa_neighbors[:2] %}{{ neighbor.name }}{% if neighbor.composition %} [{{ neighbor.composition }}]{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}
                                         </div>
                                         {% endif %}
-                                        {% if med.requires_review %}
-                                        <div class="mt-1 text-[10px] font-bold uppercase tracking-wide text-amber-700">Needs review</div>
-                                        {% endif %}
+                                        </div>
+                                        <div data-live-needs-review class="mt-1 text-[10px] font-bold uppercase tracking-wide text-amber-700"{% if not med.requires_review %} hidden{% endif %}>Needs review</div>
+                                        <div data-live-flags>
                                         {% if med.dosing_flags %}
                                         {% for flag in med.dosing_flags %}
                                         <div class="dosing-flag-badge">{{ flag }}</div>
                                         {% endfor %}
                                         {% endif %}
+                                        </div>
                                         {% if med.patient_entered %}
                                         <div class="mt-1 text-[10px] font-bold text-amber-700">Patient-entered, not OCR-verified</div>
                                         {% endif %}
@@ -209,17 +216,18 @@
                                         <div class="text-[10px] text-slate-500 mt-0.5">{{ med.category }}</div>
                                         {% endif %}
                                     </td>
-                                    <td data-label="What it contains" class="px-6 py-4 align-top text-sm text-slate-600 max-w-[180px]">
+                                    <td data-label="What it contains" class="px-6 py-4 align-top text-sm text-slate-600 max-w-[180px]" data-live-composition>
                                         {{ med.composition or '—' }}
                                     </td>
                                     <td data-label="Strength" class="px-6 py-4 align-top whitespace-nowrap">
-                                        <span class="inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs font-bold">
+                                        <span class="inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs font-bold" data-live-dosage>
                                             {{ med.dosage or 'N/A' }}
                                         </span>
                                     </td>
                                     <td data-label="How often" class="px-6 py-4 align-top text-sm font-medium text-slate-800">
                                         <div>
-                                            <div>{{ med.frequency or 'N/A' }}</div>
+                                            <div data-live-frequency>{{ med.frequency or 'N/A' }}</div>
+                                            <div data-live-sig>
                                             {% if med.sig %}
                                             <div class="sig-bar" aria-label="Daily dosing slots">
                                                 <span class="sig-slot {% if med.sig.morning %}sig-slot-active{% else %}sig-slot-inactive{% endif %}" title="Morning">M: {{ med.sig.morning }}</span>
@@ -233,11 +241,13 @@
                                             </div>
                                             {% endif %}
                                             {% endif %}
+                                            </div>
                                         </div>
                                     </td>
                                     <td data-label="How long" class="px-6 py-4 align-top text-sm font-medium text-slate-800 whitespace-nowrap">
                                         <div>
-                                            <div>{{ med.duration or 'N/A' }}</div>
+                                            <div data-live-duration>{{ med.duration or 'N/A' }}</div>
+                                            <div data-live-units>
                                             {% if med.sig %}
                                             {% if med.sig.total_units is not none %}
                                             <div class="sig-units">{{ med.sig.total_units }} unit{% if med.sig.total_units != 1 %}s{% endif %} total</div>
@@ -245,9 +255,10 @@
                                             <div class="sig-units">As needed (variable units)</div>
                                             {% endif %}
                                             {% endif %}
+                                            </div>
                                         </div>
                                     </td>
-                                    <td class="px-6 py-4 align-top text-xs text-slate-500 leading-relaxed max-w-[220px]">{{ med.insight or '—' }}</td>
+                                    <td class="px-6 py-4 align-top text-xs text-slate-500 leading-relaxed max-w-[220px]" data-live-insight>{{ med.insight or '—' }}</td>
                                 </tr>
                                 {% endfor %}
                                 {% else %}
@@ -342,7 +353,7 @@
                 </section>
                 {% endif %}
                 {% if can_edit %}
-                <section class="rounded-2xl border border-teal-200 bg-teal-50 p-5 shadow-sm">
+                <section id="human-review-panel" data-analysis-id="{{ analysis.id }}" data-csrf-token="{{ csrf_token }}" class="rounded-2xl border border-teal-200 bg-teal-50 p-5 shadow-sm">
                     <h2 class="text-sm font-bold text-slate-900">Human review</h2>
                     <p class="mt-2 text-xs leading-5 text-slate-600">Correct extracted fields against the original prescription, then record a review outcome.</p>
                     <div id="review-medications" class="mt-4 space-y-4">
@@ -355,6 +366,31 @@
                                 <input data-field="{{ field }}" value="{{ med[field] or '' }}" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs normal-case tracking-normal text-slate-900">
                             </label>
                             {% endfor %}
+                            <div class="live-review-preview" data-live-preview="{{ med_index }}" aria-live="polite">
+                                {% if med.sig %}
+                                <div class="sig-bar" aria-label="Live dosing slots">
+                                    <span class="sig-slot {% if med.sig.morning %}sig-slot-active{% else %}sig-slot-inactive{% endif %}">M: {{ med.sig.morning }}</span>
+                                    <span class="sig-slot {% if med.sig.afternoon %}sig-slot-active{% else %}sig-slot-inactive{% endif %}">A: {{ med.sig.afternoon }}</span>
+                                    <span class="sig-slot {% if med.sig.evening %}sig-slot-active{% else %}sig-slot-inactive{% endif %}">E: {{ med.sig.evening }}</span>
+                                    <span class="sig-slot {% if med.sig.night %}sig-slot-active{% else %}sig-slot-inactive{% endif %}">N: {{ med.sig.night }}</span>
+                                </div>
+                                {% if med.sig.total_units is not none %}
+                                <div class="sig-units">{{ med.sig.total_units }} unit{% if med.sig.total_units != 1 %}s{% endif %} total</div>
+                                {% elif med.sig.is_sos %}
+                                <div class="sig-units">As needed (variable units)</div>
+                                {% endif %}
+                                {% endif %}
+                                {% if med.lasa_risk %}
+                                <div class="mt-1.5 inline-block rounded-md border border-amber-300 bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                                  LASA risk{% if med.lasa_neighbors %}: verify vs {% for neighbor in med.lasa_neighbors[:2] %}{{ neighbor.name }}{% if neighbor.composition %} [{{ neighbor.composition }}]{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}
+                                </div>
+                                {% endif %}
+                                {% if med.dosing_flags %}
+                                {% for flag in med.dosing_flags %}
+                                <div class="dosing-flag-badge">{{ flag }}</div>
+                                {% endfor %}
+                                {% endif %}
+                            </div>
                             {% if med.consensus_diff %}
                             <div class="consensus-diff-panel" data-consensus-panel="{{ med_index }}">
                                 <p class="consensus-diff-title">Engine Disagreement — Choose Reading</p>
@@ -451,6 +487,9 @@
             });
             const payload = await response.json();
             if (!response.ok) throw new Error(payload.detail || 'Review could not be saved.');
+            if (window.SimpliScribeUI && typeof window.SimpliScribeUI.applyLiveReviewResult === 'function' && Array.isArray(payload.medications)) {
+              window.SimpliScribeUI.applyLiveReviewResult(payload);
+            }
             message.className = 'mt-3 text-xs font-semibold text-teal-800';
             message.textContent = `Review saved: ${payload.review_status}.`;
           } catch (error) {

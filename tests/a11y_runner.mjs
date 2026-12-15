@@ -15,7 +15,11 @@ const logPath = join(tempDir, "uvicorn.log");
 const sessionSecret = randomBytes(32).toString("hex");
 const python = process.env.SIMPLISCRIBE_PYTHON || (
   process.platform === "win32"
-    ? join(root, ".venv", "Scripts", "python.exe")
+    ? (existsSync(join(root, ".venv-windows-rc", "Scripts", "python.exe"))
+        ? join(root, ".venv-windows-rc", "Scripts", "python.exe")
+        : existsSync(join(root, ".venv", "Scripts", "python.exe"))
+          ? join(root, ".venv", "Scripts", "python.exe")
+          : "python")
     : existsSync(join(root, ".venv", "bin", "python"))
       ? join(root, ".venv", "bin", "python")
       : "python3"
@@ -27,7 +31,7 @@ const databaseUrl = process.platform === "win32"
 const port = await freePort();
 const baseUrl = "http://127.0.0.1:" + port;
 const email = "a11y-" + randomUUID() + "@example.test";
-const password = "A11y-" + randomBytes(24).toString("hex") + "!";
+const password = randomBytes(24).toString("hex");
 
 const env = {
   ...process.env,

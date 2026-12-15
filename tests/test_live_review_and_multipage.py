@@ -1,0 +1,409 @@
+from __future__ import annotations
+
+import base64
+import secrets
+from datetime import datetime, timedelta, timezone
+from io import BytesIO
+
+import fitz
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from simpliscribe import inference
+from simpliscribe.config import Settings, settings
+from simpliscribe.inference import reevaluate_medications, structure_medications
+from simpliscribe.main import app
+from simpliscribe.storage import (
+    append_history,
+    get_analysis_record,
+    load_history,
+    save_history,
+    save_prescription_file,
+)
+from simpliscribe.vision_client import (
+    MAX_VISION_IMAGE_DIM,
+    build_vision_request_payload,
+    encode_document_for_vision,
+    extract_medications_with_vision,
+)
+from tests.test_app import csrf_for
+
+client = TestClient(app)
+
+
+def _seed_review_record(analysis_id: str, raw_text: str, owner: str = "local") -> dict:
+    parsed = structure_medications(raw_text)
+    record = {
+        "id": analysis_id,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "filename": "rx.png",
+        "prescription_state": "review_required",
+        "processing_stage": "review_ready",
+        "review_status": "needs_review",
+        "raw_text": raw_text,
+        "patient_name": parsed.get("patient_name", "N/A"),
+        "doctor_name": parsed.get("doctor_name", "N/A"),
+        "date": parsed.get("date", "N/A"),
+        "medications": parsed["medications"],
+        "pipeline": parsed["pipeline"],
+    }
+    append_history(record, owner_id=owner)
+    return record
+
+
+def test_reevaluate_dolo_to_combiflam_raises_duplicate_paracetamol_on_preview_and_save():
+    original_history = load_history()
+    analysis_id = "m6-dup-paracetamol-test"
+    try:
+        _seed_review_record(
+            analysis_id,
+            "1. Tab Dolo 650 mg 1-0-1 x 5 days\n2. Tab Calpol 500 mg SOS x 3 days",
+        )
+        # Note: Both Dolo 650 and Calpol 500 already share Paracetamol; verify editing Dolo -> Combiflam
+        # preserves the typed name "Combiflam" and detects Paracetamol duplication, and changing to Pan clears it.
+        # First start with Azithral + Calpol (no duplicate), then edit Azithral -> Combiflam.
+        save_history(original_history)
+        _seed_review_record(
+            analysis_id,
+            "1. Tab Azithral 500 mg OD x 3 days\n2. Tab Calpol 500 mg SOS x 3 days",
+        )
+        initial = get_analysis_record(analysis_id)
+        assert not initial["pipeline"].get("duplicate_salts")
+
+        csrf = csrf_for(client)
+        preview_resp = client.post(
+            f"/api/analyses/{analysis_id}/preview-review",
+            headers={"X-CSRF-Token": csrf},
+            json={
+                "medications": [
+                    {"name": "Combiflam", "type": "Tablet", "dosage": "N/A", "frequency": "twice daily", "duration": "5 days"},
+                    {"name": "Calpol", "type": "Tablet", "dosage": "500 mg", "frequency": "as needed", "duration": "3 days"},
+                ]
+            },
+        )
+        assert preview_resp.status_code == 200
+        preview_data = preview_resp.json()
+        assert preview_data["medications"][0]["name"] == "Combiflam"
+        assert "paracetamol" in preview_data["duplicate_salts"]
+        assert any(w["salt"] == "paracetamol" for w in preview_data["duplicate_salt_warnings"])
+
+        # Preview must NOT mutate persisted DB record.
+        unchanged = get_analysis_record(analysis_id)
+        assert unchanged["medications"][0]["name"] == "Azithral"
+        assert not unchanged["pipeline"].get("duplicate_salts")
+
+        # Save via PATCH and verify persisted flags + PDF banner.
+        save_resp = client.patch(
+            f"/api/analyses/{analysis_id}/review",
+            headers={"X-CSRF-Token": csrf},
+            json={
+                "status": "corrected",
+                "medications": [
+                    {"name": "Combiflam", "type": "Tablet", "dosage": "N/A", "frequency": "twice daily", "duration": "5 days"},
+                ],
+            },
+        )
+        assert save_resp.status_code == 200
+        saved = get_analysis_record(analysis_id)
+        assert saved["medications"][0]["name"] == "Combiflam"
+        assert "paracetamol" in saved["duplicate_salts"]
+        assert "paracetamol" in saved["pipeline"]["duplicate_salts"]
+
+        pdf_resp = client.get(f"/api/analyses/{analysis_id}/report.pdf")
+        assert pdf_resp.status_code == 200
+        assert pdf_resp.headers["content-type"].startswith("application/pdf")
+        with fitz.open(stream=pdf_resp.content, filetype="pdf") as doc:
+            pdf_text = " ".join(page.get_text() for page in doc)
+        assert "Duplicate active ingredient detected" in pdf_text
+        assert "Paracetamol" in pdf_text
+
+        # Changing Combiflam -> Pan clears the duplicate-Paracetamol warning on save.
+        clear_resp = client.patch(
+            f"/api/analyses/{analysis_id}/review",
+            headers={"X-CSRF-Token": csrf},
+            json={
+                "status": "confirmed",
+                "medications": [
+                    {"name": "Pan", "type": "Tablet", "dosage": "40 mg", "frequency": "once daily before food", "duration": "14 days"},
+                ],
+            },
+        )
+        assert clear_resp.status_code == 200
+        cleared = get_analysis_record(analysis_id)
+        assert cleared["duplicate_salts"] == []
+        assert "duplicate_salts" not in cleared["pipeline"]
+        assert "duplicate_salt_warnings" not in cleared["pipeline"]
+    finally:
+        save_history(original_history)
+
+
+def test_reevaluate_frequency_bd_to_1_1_1_x_5d_updates_sig_and_pdf_schedule():
+    original_history = load_history()
+    analysis_id = "m6-sig-recompute-test"
+    try:
+        _seed_review_record(
+            analysis_id,
+            "1. Tab Dolo 650 mg BD x 5 days",
+        )
+        csrf = csrf_for(client)
+        preview_resp = client.post(
+            f"/api/analyses/{analysis_id}/preview-review",
+            headers={"X-CSRF-Token": csrf},
+            json={
+                "medications": [
+                    {"name": "Dolo", "type": "Tablet", "dosage": "650 mg", "frequency": "1-1-1 x 5d", "duration": "5 days"},
+                ]
+            },
+        )
+        assert preview_resp.status_code == 200
+        sig = preview_resp.json()["medications"][0]["sig"]
+        assert sig["morning"] == 1
+        assert sig["afternoon"] == 1
+        assert sig["evening"] == 0
+        assert sig["night"] == 1
+        assert sig["duration_days"] == 5
+        assert sig["total_units"] == 15
+
+        save_resp = client.patch(
+            f"/api/analyses/{analysis_id}/review",
+            headers={"X-CSRF-Token": csrf},
+            json={
+                "status": "confirmed",
+                "medications": [
+                    {"name": "Dolo", "type": "Tablet", "dosage": "650 mg", "frequency": "1-1-1 x 5d", "duration": "5 days"},
+                ],
+            },
+        )
+        assert save_resp.status_code == 200
+        saved = get_analysis_record(analysis_id)
+        assert saved["medications"][0]["sig"]["total_units"] == 15
+        assert saved["prescription_state"] == "confirmed"
+
+        pdf_resp = client.get(f"/api/analyses/{analysis_id}/report.pdf")
+        assert pdf_resp.status_code == 200
+        with fitz.open(stream=pdf_resp.content, filetype="pdf") as doc:
+            pdf_text = " ".join(" ".join(page.get_text() for page in doc).split())
+        assert "15 units" in pdf_text
+    finally:
+        save_history(original_history)
+
+
+def test_preview_review_enforces_auth_and_csrf_and_lasa_recheck():
+    original_history = load_history()
+    original_required = settings.auth_required
+    original_email = settings.admin_email
+    original_password = settings.admin_password
+    analysis_id = "m6-preview-auth-test"
+    try:
+        # Direct helper test for LASA re-evaluation.
+        lasa_res = reevaluate_medications(
+            [{"name": "Dolo", "type": "Tablet", "dosage": "650 mg", "frequency": "OD", "duration": "5 days"}],
+            [{"name": "Lasix", "dosage": "40 mg"}],
+        )
+        assert lasa_res["medications"][0]["lasa_risk"] is True
+        assert lasa_res["medications"][0]["lasa_neighbors"]
+
+        # Without CSRF header -> 403.
+        _seed_review_record(analysis_id, "1. Tab Dolo 650 mg OD x 5 days", owner="reviewer@example.test")
+        no_csrf = client.post(
+            f"/api/analyses/{analysis_id}/preview-review",
+            json={"medications": [{"name": "Dolo"}]},
+        )
+        assert no_csrf.status_code == 403
+
+        # With auth enabled and unauthenticated -> 401.
+        object.__setattr__(settings, "auth_required", True)
+        object.__setattr__(settings, "admin_email", "reviewer@example.test")
+        object.__setattr__(settings, "admin_password", secrets.token_hex(24))
+        auth_client = TestClient(app)
+        unauth = auth_client.post(
+            f"/api/analyses/{analysis_id}/preview-review",
+            json={"medications": [{"name": "Dolo"}]},
+        )
+        assert unauth.status_code == 401
+    finally:
+        object.__setattr__(settings, "auth_required", original_required)
+        object.__setattr__(settings, "admin_email", original_email)
+        object.__setattr__(settings, "admin_password", original_password)
+        save_history(original_history)
+        save_history([], owner_id="reviewer@example.test")
+
+
+def test_multipage_pdf_source_image_pagination_and_details_controls(tmp_path, monkeypatch):
+    original_history = load_history()
+    original_storage_dir = settings.prescription_storage_dir
+    object.__setattr__(settings, "prescription_storage_dir", tmp_path)
+
+    pdf_id = "m6-multipage-pdf"
+    png_id = "m6-singlepage-png"
+
+    pdf_path = tmp_path / "multipage.pdf"
+    doc = fitz.open()
+    p0 = doc.new_page(width=400, height=300)
+    p0.insert_text((36, 80), "1. Tab Dolo 650 mg 1-0-1 x 5 days")
+    p1 = doc.new_page(width=400, height=300)
+    p1.insert_text((36, 80), "2. Tab Azithral 500 mg OD x 3 days")
+    doc.save(pdf_path)
+    doc.close()
+
+    png_buf = BytesIO()
+    Image.new("RGB", (240, 120), (255, 255, 255)).save(png_buf, format="PNG")
+    (tmp_path / "single.png").write_bytes(png_buf.getvalue())
+
+    now = datetime.now(timezone.utc)
+    try:
+        append_history(
+            {
+                "id": pdf_id,
+                "created_at": now.isoformat(),
+                "filename": "multipage.pdf",
+                "prescription_state": "review_required",
+                "page_count": 2,
+                "ocr_lines": [
+                    {"line_index": 0, "text": "1. Tab Dolo 650 mg 1-0-1 x 5 days", "confidence": 0.96, "bbox": [0.1, 0.2, 0.8, 0.3], "page_index": 0},
+                    {"line_index": 1, "text": "2. Tab Azithral 500 mg OD x 3 days", "confidence": 0.94, "bbox": [0.1, 0.2, 0.8, 0.3], "page_index": 1},
+                ],
+                "medications": [
+                    {
+                        "name": "Dolo",
+                        "type": "Tablet",
+                        "dosage": "650 mg",
+                        "frequency": "twice daily",
+                        "duration": "5 days",
+                        "source_line_indices": [0],
+                        "source_bboxes": [[0.1, 0.2, 0.8, 0.3]],
+                    },
+                    {
+                        "name": "Azithral",
+                        "type": "Tablet",
+                        "dosage": "500 mg",
+                        "frequency": "once daily",
+                        "duration": "3 days",
+                        "source_line_indices": [1],
+                        "source_bboxes": [[0.1, 0.2, 0.8, 0.3]],
+                    },
+                ],
+            },
+            owner_id="local",
+        )
+        save_prescription_file({
+            "id": "file-m6-pdf",
+            "analysis_id": pdf_id,
+            "owner_id": "local",
+            "storage_name": "multipage.pdf",
+            "original_name": "multipage.pdf",
+            "content_type": "application/pdf",
+            "sha256": "0" * 64,
+            "created_at": now,
+            "expires_at": now + timedelta(days=1),
+        })
+
+        append_history({"id": png_id, "created_at": now.isoformat(), "filename": "single.png", "medications": []}, owner_id="local")
+        save_prescription_file({
+            "id": "file-m6-png",
+            "analysis_id": png_id,
+            "owner_id": "local",
+            "storage_name": "single.png",
+            "original_name": "single.png",
+            "content_type": "image/png",
+            "sha256": "0" * 64,
+            "created_at": now,
+            "expires_at": now + timedelta(days=1),
+        })
+
+        p0_resp = client.get(f"/api/analyses/{pdf_id}/source-image?page=0")
+        assert p0_resp.status_code == 200
+        assert p0_resp.content.startswith(b"\x89PNG")
+        assert p0_resp.headers["x-page-count"] == "2"
+        assert p0_resp.headers["x-page-index"] == "0"
+
+        p1_resp = client.get(f"/api/analyses/{pdf_id}/source-image?page=1")
+        assert p1_resp.status_code == 200
+        assert p1_resp.content.startswith(b"\x89PNG")
+        assert p1_resp.headers["x-page-index"] == "1"
+        assert p1_resp.content != p0_resp.content
+
+        assert client.get(f"/api/analyses/{pdf_id}/source-image?page=2").status_code == 404
+        assert client.get(f"/api/analyses/{pdf_id}/source-image?page=-1").status_code == 400
+        assert client.get(f"/api/analyses/{png_id}/source-image?page=1").status_code == 404
+
+        status_resp = client.get(f"/api/analyses/{pdf_id}/status")
+        assert status_resp.status_code == 200
+        assert status_resp.json()["page_count"] == 2
+
+        monkeypatch.setattr(inference, "hydrate_medication_references", lambda meds: meds)
+        details_resp = client.get(f"/details/{pdf_id}")
+        assert details_resp.status_code == 200
+        assert 'id="bbox-page-prev"' in details_resp.text
+        assert 'id="bbox-page-next"' in details_resp.text
+        assert "Page 1 of 2" in details_resp.text
+        assert '"pageCount": 2' in details_resp.text
+    finally:
+        object.__setattr__(settings, "prescription_storage_dir", original_storage_dir)
+        save_history(original_history)
+
+
+def test_multipage_vision_encoding_and_payload_blocks(tmp_path, monkeypatch):
+    pdf_path = tmp_path / "five_pages.pdf"
+    doc = fitz.open()
+    for page_num in range(5):
+        page = doc.new_page(width=1200, height=900)
+        page.insert_text((60, 120), f"Page {page_num + 1}: Tab Dolo 650 mg OD")
+    doc.save(pdf_path)
+    doc.close()
+
+    uris_3 = encode_document_for_vision(file_path=pdf_path, max_pages=3)
+    assert len(uris_3) == 3
+    assert len(set(uris_3)) == 3
+    for uri in uris_3:
+        assert uri.startswith("data:image/jpeg;base64,")
+        decoded = Image.open(BytesIO(base64.b64decode(uri.split(",", 1)[1])))
+        assert max(decoded.size) <= MAX_VISION_IMAGE_DIM
+
+    uris_2 = encode_document_for_vision(file_path=pdf_path, max_pages=2)
+    assert len(uris_2) == 2
+
+    payload = build_vision_request_payload(uris_3, "Qwen/Qwen2.5-VL-7B-Instruct")
+    content = payload["messages"][1]["content"]
+    assert content[0]["type"] == "text"
+    image_blocks = [item for item in content if item["type"] == "image_url"]
+    assert len(image_blocks) == 3
+    assert [item["image_url"]["url"] for item in image_blocks] == uris_3
+
+    captured: dict[str, object] = {}
+
+    class FakeClient:
+        def __init__(self, timeout: float):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def post(self, url: str, headers: dict[str, str], json: dict[str, object]):
+            captured["payload"] = json
+            body = {
+                "choices": [{
+                    "message": {
+                        "content": '{"patient_name":"N/A","doctor_name":"N/A","date":"N/A","medications":[{"name":"Dolo","type":"Tablet","dosage":"650 mg","frequency":"once daily","duration":"5 days"}]}'
+                    }
+                }]
+            }
+            return httpx.Response(200, json=body, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr("simpliscribe.vision_client.httpx.Client", FakeClient)
+    res = extract_medications_with_vision(
+        file_path=pdf_path,
+        api_url="http://localhost:8000",
+        model="Qwen2.5-VL",
+    )
+    assert res.used is True
+    sent_blocks = captured["payload"]["messages"][1]["content"]
+    assert len([b for b in sent_blocks if b["type"] == "image_url"]) == settings.vision_max_pages
+
+    with pytest.raises(RuntimeError, match="VISION_MAX_PAGES"):
+        Settings(ocr_cache_dir=tmp_path / "cache", vision_max_pages=0).validate_runtime()

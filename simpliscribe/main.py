@@ -25,6 +25,7 @@ from .web import (
     history_payload,
     prescription_source,
     prescription_source_image,
+    preview_review_analysis,
     render_dashboard,
     render_details,
     render_history,
@@ -256,8 +257,13 @@ async def prescription_status(request: Request, analysis_id: str):
     analysis = get_analysis_record(analysis_id, owner_id(request))
     if analysis is None:
         raise HTTPException(status_code=404, detail="Prescription analysis not found.")
-    return {"analysis_id": analysis_id, "prescription_state": analysis.get("prescription_state", "review_required"),
-            "processing_stage": analysis.get("processing_stage", ""), "error_code": analysis.get("error_code")}
+    return {
+        "analysis_id": analysis_id,
+        "prescription_state": analysis.get("prescription_state", "review_required"),
+        "processing_stage": analysis.get("processing_stage", ""),
+        "error_code": analysis.get("error_code"),
+        "page_count": max(1, int(analysis.get("page_count") or 1)),
+    }
 
 
 @app.post("/api/analyses/{analysis_id}/process")
@@ -267,6 +273,7 @@ async def process_prescription(request: Request, analysis_id: str):
 
 
 @app.get("/api/report/{analysis_id}")
+@app.get("/api/analyses/{analysis_id}/report.pdf")
 async def get_report(request: Request, analysis_id: str):
     return await download_report(request, analysis_id)
 
@@ -274,6 +281,17 @@ async def get_report(request: Request, analysis_id: str):
 @app.post("/api/analyses/{analysis_id}/retry")
 async def retry_prescription(request: Request, analysis_id: str):
     return await retry_processing(request, analysis_id)
+
+
+@app.post("/api/analyses/{analysis_id}/preview-review")
+async def preview_review(request: Request, analysis_id: str):
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload.") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Invalid preview payload.")
+    return await preview_review_analysis(request, analysis_id, payload)
 
 
 @app.patch("/api/analyses/{analysis_id}/review")
@@ -287,8 +305,8 @@ async def get_prescription_source(request: Request, analysis_id: str):
 
 
 @app.get("/api/analyses/{analysis_id}/source-image")
-async def get_prescription_source_image(request: Request, analysis_id: str):
-    return await prescription_source_image(request, analysis_id)
+async def get_prescription_source_image(request: Request, analysis_id: str, page: int = 0):
+    return await prescription_source_image(request, analysis_id, page=page)
 
 
 @app.get("/api/metrics")

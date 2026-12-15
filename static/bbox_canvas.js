@@ -19,6 +19,9 @@
   const zoomOutBtn = document.getElementById("bbox-zoom-out");
   const zoomResetBtn = document.getElementById("bbox-zoom-reset");
   const zoomReadout = document.getElementById("bbox-zoom-level");
+  const pagePrevBtn = document.getElementById("bbox-page-prev");
+  const pageNextBtn = document.getElementById("bbox-page-next");
+  const pageReadout = document.getElementById("bbox-page-readout");
   const toggleOcrBtn = document.getElementById("bbox-toggle-ocr");
   const statusNode = document.getElementById("bbox-status");
 
@@ -35,9 +38,52 @@
   let currentZoom = 100;
   let showAllOcr = false;
   let activeIndex = null;
+  let currentPage = 0;
 
+  const analysisId = String(payload.analysisId || "");
   const medications = Array.isArray(payload.medications) ? payload.medications : [];
   const ocrLines = Array.isArray(payload.ocrLines) ? payload.ocrLines : [];
+  const ocrLineByIndex = new Map();
+  let inferredPageCount = Math.max(1, Number(payload.pageCount || 1));
+  ocrLines.forEach((line) => {
+    if (!line || line.line_index == null) return;
+    const pIdx = Math.max(0, Number(line.page_index || 0));
+    inferredPageCount = Math.max(inferredPageCount, pIdx + 1);
+    ocrLineByIndex.set(Number(line.line_index), { ...line, page_index: pIdx });
+  });
+  const pageCount = inferredPageCount;
+
+  const medBoxesWithPage = new Map();
+  const primaryPageByMedIndex = new Map();
+  medications.forEach((med, idx) => {
+    const medIndex = med.index != null ? Number(med.index) : idx;
+    const lineIndices = Array.isArray(med.source_line_indices) ? med.source_line_indices : [];
+    const boxes = Array.isArray(med.source_bboxes) ? med.source_bboxes : [];
+    const paired = [];
+    if (lineIndices.length > 0) {
+      let fallbackBoxPos = 0;
+      lineIndices.forEach((lineIdx) => {
+        const line = ocrLineByIndex.get(Number(lineIdx));
+        const bbox = line && Array.isArray(line.bbox) && line.bbox.length === 4
+          ? line.bbox
+          : (fallbackBoxPos < boxes.length ? boxes[fallbackBoxPos++] : null);
+        if (Array.isArray(bbox) && bbox.length === 4) {
+          paired.push({ bbox, pageIndex: line ? line.page_index : 0 });
+        }
+      });
+    }
+    if (!paired.length) {
+      boxes.forEach((bbox) => {
+        if (Array.isArray(bbox) && bbox.length === 4) {
+          paired.push({ bbox, pageIndex: 0 });
+        }
+      });
+    }
+    medBoxesWithPage.set(medIndex, paired);
+    if (paired.length > 0) {
+      primaryPageByMedIndex.set(medIndex, paired[0].pageIndex);
+    }
+  });
 
   function classifyMedication(med) {
     const flags = Array.isArray(med.dosing_flags) ? med.dosing_flags : [];
@@ -73,51 +119,89 @@
     return rect;
   }
 
-  const ocrLayer = document.createElementNS(SVG_NS, "g");
-  ocrLayer.setAttribute("class", "bbox-ocr-layer");
-  ocrLayer.setAttribute("hidden", "");
-  ocrLines.forEach((line) => {
-    if (!line || !Array.isArray(line.bbox) || line.bbox.length !== 4) return;
-    const rect = createRect(line.bbox, "bbox-ocr-box");
-    const title = document.createElementNS(SVG_NS, "title");
-    title.textContent = line.text || "OCR line";
-    rect.appendChild(title);
-    ocrLayer.appendChild(rect);
-  });
-
-  const medLayer = document.createElementNS(SVG_NS, "g");
-  medLayer.setAttribute("class", "bbox-med-layer");
-
+  let ocrLayer = document.createElementNS(SVG_NS, "g");
   const boxesByMedIndex = new Map();
-  medications.forEach((med, idx) => {
-    const medIndex = med.index != null ? Number(med.index) : idx;
-    const boxes = Array.isArray(med.source_bboxes) ? med.source_bboxes : [];
-    const status = classifyMedication(med);
-    const created = [];
-    boxes.forEach((bbox) => {
-      if (!Array.isArray(bbox) || bbox.length !== 4) return;
-      const rect = createRect(bbox, `bbox-med-box ${status.cls}`);
-      rect.setAttribute("role", "button");
-      rect.setAttribute("tabindex", "0");
-      rect.setAttribute("data-med-index", String(medIndex));
-      rect.setAttribute("aria-label", `Medication ${medIndex + 1}: ${med.name || "Unknown"} (${status.label})`);
-      const title = document.createElementNS(SVG_NS, "title");
-      title.textContent = `${med.name || "Unknown"} — ${status.label}`;
-      rect.appendChild(title);
-      rect.addEventListener("click", () => activateFromCanvas(medIndex));
-      rect.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          activateFromCanvas(medIndex);
-        }
-      });
-      medLayer.appendChild(rect);
-      created.push(rect);
-    });
-    boxesByMedIndex.set(medIndex, created);
-  });
 
-  overlay.replaceChildren(ocrLayer, medLayer);
+  function renderPageOverlay(pageIndex) {
+    ocrLayer = document.createElementNS(SVG_NS, "g");
+    ocrLayer.setAttribute("class", "bbox-ocr-layer");
+    if (!showAllOcr) {
+      ocrLayer.setAttribute("hidden", "");
+    }
+    ocrLines.forEach((line) => {
+      if (!line || !Array.isArray(line.bbox) || line.bbox.length !== 4) return;
+      if (Math.max(0, Number(line.page_index || 0)) !== pageIndex) return;
+      const rect = createRect(line.bbox, "bbox-ocr-box");
+      const title = document.createElementNS(SVG_NS, "title");
+      title.textContent = line.text || "OCR line";
+      rect.appendChild(title);
+      ocrLayer.appendChild(rect);
+    });
+
+    const medLayer = document.createElementNS(SVG_NS, "g");
+    medLayer.setAttribute("class", "bbox-med-layer");
+
+    boxesByMedIndex.clear();
+    medications.forEach((med, idx) => {
+      const medIndex = med.index != null ? Number(med.index) : idx;
+      const items = (medBoxesWithPage.get(medIndex) || []).filter((item) => item.pageIndex === pageIndex);
+      const status = classifyMedication(med);
+      const created = [];
+      items.forEach(({ bbox }) => {
+        const isActive = activeIndex === medIndex;
+        const rect = createRect(bbox, `bbox-med-box ${status.cls}${isActive ? " is-active" : ""}`);
+        rect.setAttribute("role", "button");
+        rect.setAttribute("tabindex", "0");
+        rect.setAttribute("data-med-index", String(medIndex));
+        rect.setAttribute("aria-label", `Medication ${medIndex + 1}: ${med.name || "Unknown"} (${status.label})`);
+        if (isActive) rect.setAttribute("data-active", "true");
+        const title = document.createElementNS(SVG_NS, "title");
+        title.textContent = `${med.name || "Unknown"} — ${status.label}`;
+        rect.appendChild(title);
+        rect.addEventListener("click", () => activateFromCanvas(medIndex));
+        rect.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            activateFromCanvas(medIndex);
+          }
+        });
+        medLayer.appendChild(rect);
+        created.push(rect);
+      });
+      boxesByMedIndex.set(medIndex, created);
+    });
+
+    overlay.replaceChildren(ocrLayer, medLayer);
+  }
+
+  function updatePageControls() {
+    if (pageReadout) pageReadout.textContent = `Page ${currentPage + 1} of ${pageCount}`;
+    if (pagePrevBtn) pagePrevBtn.disabled = currentPage <= 0;
+    if (pageNextBtn) pageNextBtn.disabled = currentPage >= pageCount - 1;
+  }
+
+  function setPage(nextPage) {
+    const clamped = Math.max(0, Math.min(pageCount - 1, Number(nextPage || 0)));
+    if (clamped === currentPage) {
+      updatePageControls();
+      return;
+    }
+    currentPage = clamped;
+    if (analysisId) {
+      img.src = `/api/analyses/${encodeURIComponent(analysisId)}/source-image?page=${currentPage}`;
+    }
+    renderPageOverlay(currentPage);
+    updatePageControls();
+    if (statusNode) {
+      statusNode.textContent = `Showing page ${currentPage + 1} of ${pageCount}.`;
+    }
+  }
+
+  renderPageOverlay(0);
+  updatePageControls();
+
+  if (pagePrevBtn) pagePrevBtn.addEventListener("click", () => setPage(currentPage - 1));
+  if (pageNextBtn) pageNextBtn.addEventListener("click", () => setPage(currentPage + 1));
 
   const rowByMedIndex = new Map();
   document.querySelectorAll("tr[data-med-index]").forEach((row) => {
@@ -125,6 +209,7 @@
     rowByMedIndex.set(medIndex, row);
     row.addEventListener("mouseenter", () => setActiveMedication(medIndex, { scrollCanvas: true }));
     row.addEventListener("focus", () => setActiveMedication(medIndex, { scrollCanvas: true }));
+    row.addEventListener("click", () => setActiveMedication(medIndex, { scrollCanvas: true }));
   });
 
   const cardByMedIndex = new Map();
@@ -133,6 +218,7 @@
     cardByMedIndex.set(medIndex, card);
     card.addEventListener("mouseenter", () => setActiveMedication(medIndex, { scrollCanvas: true }));
     card.addEventListener("focusin", () => setActiveMedication(medIndex, { scrollCanvas: true }));
+    card.addEventListener("click", () => setActiveMedication(medIndex, { scrollCanvas: true }));
   });
 
   function scrollCanvasToBoxes(medIndex) {
@@ -154,6 +240,12 @@
 
   function setActiveMedication(medIndex, options) {
     const opts = options || {};
+    if (pageCount > 1) {
+      const targetPage = primaryPageByMedIndex.get(medIndex);
+      if (targetPage != null && targetPage !== currentPage) {
+        setPage(targetPage);
+      }
+    }
     if (activeIndex !== null && activeIndex !== medIndex) {
       (boxesByMedIndex.get(activeIndex) || []).forEach((el) => {
         el.classList.remove("is-active");
@@ -200,6 +292,23 @@
       statusNode.textContent = `Highlighted ${medications[medIndex].name || "medication"} on prescription scan.`;
     }
   }
+
+  document.addEventListener("simpliscribe:review-preview", (event) => {
+    const detail = event && event.detail ? event.detail : {};
+    const updated = Array.isArray(detail.medications) ? detail.medications : [];
+    if (!updated.length) return;
+    updated.forEach((nextMed, idx) => {
+      if (!nextMed || typeof nextMed !== "object" || idx >= medications.length) return;
+      medications[idx] = {
+        ...medications[idx],
+        name: nextMed.name || medications[idx].name,
+        lasa_risk: Boolean(nextMed.lasa_risk),
+        dosing_flags: Array.isArray(nextMed.dosing_flags) ? nextMed.dosing_flags : [],
+        requires_review: Boolean(nextMed.requires_review),
+      };
+    });
+    renderPageOverlay(currentPage);
+  });
 
   function activateFromCanvas(medIndex) {
     setActiveMedication(medIndex, { scrollList: true });

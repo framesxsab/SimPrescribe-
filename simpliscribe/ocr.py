@@ -63,6 +63,7 @@ class OCRResult:
     image_height: int | None = None
     image_quality: dict[str, Any] | None = None
     ocr_engine: str = OCR_ENGINE_NAME
+    page_count: int = 1
 
 
 def _as_confidence(value: Any) -> float | None:
@@ -500,6 +501,7 @@ def extract_ocr_result(file_path: Path) -> OCRResult:
             image_height=first_height,
             image_quality=first_quality,
             ocr_engine=OCR_ENGINE_NAME,
+            page_count=max(1, len(input_paths)),
         )
     finally:
         for path in temp_images:

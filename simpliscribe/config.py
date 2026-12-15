@@ -47,6 +47,7 @@ class Settings:
     vision_api_key: str = os.environ.get("VISION_API_KEY", "")
     vision_model: str = os.environ.get("VISION_MODEL", "")
     vision_timeout_seconds: float = float(os.environ.get("VISION_TIMEOUT_SECONDS", "45"))
+    vision_max_pages: int = int(os.environ.get("VISION_MAX_PAGES", "3"))
     ocr_language: str = os.environ.get("OCR_LANGUAGE", "en")
     ocr_use_gpu: bool = os.environ.get("OCR_USE_GPU", "false").strip().lower() in {"1", "true", "yes", "on"}
     ocr_preprocess_enabled: bool = os.environ.get("OCR_PREPROCESS_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
@@ -56,10 +57,11 @@ class Settings:
     trust_proxy_headers: bool = os.environ.get("TRUST_PROXY_HEADERS", "false").strip().lower() in {"1", "true", "yes", "on"}
 
     def __post_init__(self) -> None:
-        configured = Path(self.ocr_cache_dir)
-        if not configured.is_absolute():
-            configured = (BASE_DIR / configured).resolve()
-        object.__setattr__(self, "ocr_cache_dir", configured)
+        for attr in ("ocr_cache_dir", "prescription_storage_dir"):
+            configured = Path(getattr(self, attr))
+            if not configured.is_absolute():
+                configured = (BASE_DIR / configured).resolve()
+            object.__setattr__(self, attr, configured)
 
     @property
     def max_upload_bytes(self) -> int:
@@ -113,6 +115,8 @@ class Settings:
             errors.append("VISION_API_URL is required when CONSENSUS_MODE is not ocr_only")
         if self.vision_timeout_seconds <= 0:
             errors.append("VISION_TIMEOUT_SECONDS must be greater than 0")
+        if self.vision_max_pages < 1:
+            errors.append("VISION_MAX_PAGES must be at least 1")
         if errors:
             raise RuntimeError("Unsafe runtime configuration: " + "; ".join(errors))
 
