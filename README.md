@@ -2,7 +2,7 @@
 
 ![Quality workflow](https://github.com/framesxsab/SimPrescribe-/actions/workflows/quality.yml/badge.svg)
 
-**Pre-release:** `0.2.0-rc.1`; this is not a stable or clinically validated release.
+**Pre-release:** `0.3.0-rc.1`; this is not a stable or clinically validated release.
 
 > **Safety Notice:** SimpliScribe is a **human-in-the-loop prescription review aid**, not a diagnostic, prescribing, dispensing, or autonomous clinical decision system. Every extracted medicine name, strength, frequency, duration, and dataset reference must be verified against the original prescription by a qualified human reviewer.
 

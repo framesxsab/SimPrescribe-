@@ -4,6 +4,8 @@ This changelog records user-visible release changes. Dates use ISO 8601.
 
 ## [Unreleased]
 
+## [0.3.0-rc.1] - 2026-12-15
+
 ### Added
 
 - **M1 Evaluation Harness (`simpliscribe/benchmark.py`, `data/eval_hard_text.v1.json`):** Multi-tier stress-test benchmark suite with field accuracy, LASA, duplicate-salt, sig-slot, and latency metrics plus `--compare` baseline deltas.
