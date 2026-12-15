@@ -185,3 +185,42 @@ jobs:
             playwright-report
             test-results
           if-no-files-found: ignore
+
+  prod-compose-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Generate ephemeral Compose credentials
+        run: |
+          pg_pass="$(openssl rand -hex 24)"
+          sess_secret="$(openssl rand -hex 32)"
+          admin_pass="$(openssl rand -hex 24)"
+          echo "::add-mask::$pg_pass"
+          echo "::add-mask::$sess_secret"
+          echo "::add-mask::$admin_pass"
+          {
+            echo "POSTGRES_PASSWORD=$pg_pass"
+            echo "SESSION_SECRET=$sess_secret"
+            echo "ADMIN_EMAIL=smoke-admin@example.test"
+            echo "ADMIN_PASSWORD=$admin_pass"
+          } >> "$GITHUB_ENV"
+      - name: Boot production Compose stack
+        run: docker compose -p simpliscribe-smoke -f docker-compose.prod.yml up -d --build
+      - name: Run production Compose smoke test
+        run: >-
+          python scripts/smoke_prod_compose.py
+          --project simpliscribe-smoke
+          --compose-file docker-compose.prod.yml
+          --base-url http://127.0.0.1:8080
+      - name: Dump Compose logs on failure
+        if: failure()
+        run: docker compose -p simpliscribe-smoke -f docker-compose.prod.yml logs --no-color
+      - name: Tear down production Compose stack
+        if: always()
+        run: docker compose -p simpliscribe-smoke -f docker-compose.prod.yml down -v
