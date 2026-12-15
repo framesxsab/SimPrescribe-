@@ -24,8 +24,12 @@ jobs:
         run: |
           if [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
             git diff-tree --no-commit-id --check --root -r "$HEAD_SHA"
-          else
+          elif git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
             git diff --check "$BASE_SHA...$HEAD_SHA"
+          elif git rev-parse --verify origin/main >/dev/null 2>&1; then
+            git diff --check "origin/main...$HEAD_SHA"
+          else
+            git diff-tree --no-commit-id --check --root -r "$HEAD_SHA"
           fi
       - run: pip install -r requirements.txt -r requirements-dev.txt
       - name: Ruff check baseline
@@ -130,3 +134,54 @@ jobs:
             --source-url "$DATABASE_URL" \
             --restore-url "postgresql://simpliscribe:simpliscribe@localhost:5432/simpliscribe_restore_test" \
             --backup-path "$RUNNER_TEMP/simpliscribe-ci.dump"
+
+  browser-e2e-and-a11y:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+      - name: Install Python and Node dependencies
+        run: |
+          pip install -r requirements.txt
+          npm ci
+      - name: Cache Playwright Chromium browser
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Validate datasets and build lexicon index
+        run: |
+          python scripts/validate_datasets.py
+          python -m simpliscribe.build_lexicon_index
+      - name: Cache RapidOCR PP-OCRv6 models
+        uses: actions/cache@v4
+        with:
+          path: tmp/ocr-cache/rapidocr
+          key: ${{ runner.os }}-rapidocr-ppocrv6-${{ hashFiles('requirements.txt', 'scripts/preload_ocr.py') }}
+      - name: Preload RapidOCR PP-OCRv6 models
+        run: python scripts/preload_ocr.py
+      - name: Run Playwright accessibility gate
+        run: npm run test:a11y
+      - name: Run Playwright Chromium E2E gate
+        run: npm run test:e2e
+      - name: Upload Playwright failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-artifacts
+          path: |
+            playwright-report
+            test-results
+          if-no-files-found: ignore
