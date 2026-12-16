@@ -4,7 +4,7 @@ This changelog records user-visible release changes. Dates use ISO 8601.
 
 ## [Unreleased]
 
-## [0.3.0-rc.1] - 2026-12-15
+## [0.3.0] - 2026-12-16
 
 ### Added
 
@@ -14,6 +14,7 @@ This changelog records user-visible release changes. Dates use ISO 8601.
 - **M4 Pre-OCR Quality Gate & BBox Provenance Canvas (`simpliscribe/image_preprocess.py`, `static/bbox_canvas.js`):** `< 100 ms` rejection of unreadable/blank/blurred scans, OpenCV shadow flattening + deskew with exact inverse-affine polygon mapping, and interactive zoom/pan source-scan bounding-box highlighting.
 - **M5 Document-VLM Consensus Engine (`simpliscribe/vision_client.py`, `simpliscribe/consensus.py`):** Fail-open OpenAI-compatible Vision-LLM client (`CONSENSUS_MODE=ocr_only|dual_consensus|vlm_fallback`) with mandatory deterministic grounding, field-level conflict detection, one-click OCR-vs-Vision resolution in `/details/{id}`, and consensus telemetry in benchmarks and PDF traces.
 - **M6 Live Clinical Re-Evaluation, Multi-Page PDFs & Chromium E2E (`simpliscribe/inference.py`, `simpliscribe/web.py`, `static/bbox_canvas.js`, `tests/e2e.spec.mjs`):** Live deterministic clinical re-evaluation via `POST /api/analyses/{id}/preview-review` (and on `PATCH /api/analyses/{id}/review`), `GET /api/analyses/{id}/report.pdf`, multi-page PDF `?page=N` canvas navigation with `VISION_MAX_PAGES=3` Vision encoding, container volume ownership hardening, and full Chromium upload-to-confirm E2E tests (`npm run test:e2e`).
+- **CI Browser & Production Compose Smoke Gates (`.github/workflows/quality.yml`, `scripts/smoke_prod_compose.py`, `nginx.conf`):** Added automated Playwright accessibility + Chromium E2E (`browser-e2e-and-a11y`), hardened `nginx.conf` (`X-Forwarded-Proto` preservation and `120s` timeouts), and added an end-to-end production Docker Compose smoke test (`prod-compose-smoke`) verifying Postgres 16, Alembic, non-root volume persistence across container restarts, and PDF output.
 
 ### Fixed
 

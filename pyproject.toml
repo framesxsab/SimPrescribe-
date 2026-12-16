@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "simpliscribe"
-version = "0.3.0rc1"
+version = "0.3.0"
 description = "Open-source medical prescription review aid and OCR structuring pipeline."
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
