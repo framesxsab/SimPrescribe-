@@ -22,7 +22,7 @@ from .schemas import coerce_header_value
 
 logger = logging.getLogger(__name__)
 
-MAX_VISION_IMAGE_DIM = 1600
+MAX_VISION_IMAGE_DIM = 1280
 MAX_VISION_RESPONSE_BYTES = 262_144
 VISION_JPEG_QUALITY = 85
 MAX_VISION_MEDICATIONS = 20
@@ -64,6 +64,7 @@ class VisionExtractionResult:
     used: bool = False
     error_code: str | None = None
     warning: str | None = None
+    skipped_unnamed_count: int = 0
 
 
 def resolve_vision_endpoint_url(base_url: str) -> str:
@@ -126,13 +127,17 @@ def encode_document_for_vision(
     *,
     file_path: Path | None = None,
     image_bgr: np.ndarray | None = None,
-    max_dim: int = MAX_VISION_IMAGE_DIM,
+    max_dim: int | None = None,
     max_pages: int | None = None,
 ) -> list[str]:
     """Encode an image or up to `max_pages` PDF pages as bounded-resolution JPEG data URIs."""
+    resolved_max_dim = max(
+        1,
+        int(max_dim if max_dim is not None else getattr(settings, "vision_max_image_edge", MAX_VISION_IMAGE_DIM)),
+    )
     page_limit = max(1, int(max_pages if max_pages is not None else getattr(settings, "vision_max_pages", 3)))
     pages = _load_pil_rgb_pages(file_path=file_path, image_bgr=image_bgr, max_pages=page_limit)
-    return [_encode_pil_image_to_data_uri(page_image, max_dim=max_dim) for page_image in pages]
+    return [_encode_pil_image_to_data_uri(page_image, max_dim=resolved_max_dim) for page_image in pages]
 
 
 def build_vision_request_payload(data_uris: str | Sequence[str], model: str) -> dict[str, Any]:
@@ -210,15 +215,21 @@ def parse_vision_chat_response(data: Mapping[str, Any]) -> dict[str, Any]:
         raise ValueError("Vision JSON payload missing medications list.")
 
     medications: list[dict[str, Any]] = []
+    skipped_unnamed_count = 0
     for item in raw_medications[:MAX_VISION_MEDICATIONS]:
         if isinstance(item, Mapping):
-            medications.append(_sanitize_vision_medication(item))
+            sanitized = _sanitize_vision_medication(item)
+            if sanitized["name"].strip().upper() in {"", "N/A", "NA", "NONE", "UNKNOWN"}:
+                skipped_unnamed_count += 1
+                continue
+            medications.append(sanitized)
 
     return {
         "patient_name": coerce_header_value(parsed.get("patient_name")),
         "doctor_name": coerce_header_value(parsed.get("doctor_name")),
         "date": coerce_header_value(parsed.get("date")),
         "medications": medications,
+        "skipped_unnamed_count": skipped_unnamed_count,
     }
 
 
@@ -323,10 +334,12 @@ def extract_medications_with_vision(
         )
 
     elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
+    skipped_unnamed = int(parsed.get("skipped_unnamed_count") or 0)
     logger.info(
-        "stage=vision_extract status=ok duration_ms=%s med_count=%d",
+        "stage=vision_extract status=ok duration_ms=%s med_count=%d skipped_unnamed=%d",
         elapsed_ms,
         len(parsed["medications"]),
+        skipped_unnamed,
     )
     return VisionExtractionResult(
         medications=parsed["medications"],
@@ -335,4 +348,5 @@ def extract_medications_with_vision(
         date=parsed["date"],
         latency_ms=elapsed_ms,
         used=True,
+        skipped_unnamed_count=skipped_unnamed,
     )

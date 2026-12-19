@@ -231,6 +231,16 @@ def ocr_weighted_distance(a: str, b: str) -> float:
     return dp[n][m]
 
 
+# LASA-safe cursive fuzzy grounding thresholds (used only when exact + OCR-normalized lookup miss).
+FUZZY_GROUND_MIN_EDIT_SIM = 0.74
+FUZZY_GROUND_MIN_JW = 0.88
+FUZZY_GROUND_MIN_SCORE = 0.86
+FUZZY_GROUND_MIN_MARGIN = 0.03
+FUZZY_GROUND_MAX_EDIT_DIST = 2
+FUZZY_GROUND_LASA_MARGIN = 0.08
+FUZZY_GROUND_MAX_SUGGESTIONS = 5
+
+
 def ocr_similarity(a: str, b: str) -> float:
     s1 = normalize_for_linking(a)
     s2 = normalize_for_linking(b)
@@ -240,6 +250,66 @@ def ocr_similarity(a: str, b: str) -> float:
         return 1.0
     denom = max(len(s1), len(s2), 1)
     return max(0.0, 1.0 - (ocr_weighted_distance(s1, s2) / denom))
+
+
+def jaro_winkler_similarity(a: str, b: str) -> float:
+    """Compute Jaro-Winkler similarity (0.0 to 1.0) on normalized strings."""
+    s1 = normalize_for_linking(a)
+    s2 = normalize_for_linking(b)
+    if not s1 or not s2:
+        return 0.0
+    if s1 == s2:
+        return 1.0
+    len1, len2 = len(s1), len(s2)
+    match_dist = max(max(len1, len2) // 2 - 1, 0)
+    s1_matches = [False] * len1
+    s2_matches = [False] * len2
+    matches = 0
+    for i in range(len1):
+        lo = max(0, i - match_dist)
+        hi = min(i + match_dist + 1, len2)
+        for j in range(lo, hi):
+            if s2_matches[j] or s1[i] != s2[j]:
+                continue
+            s1_matches[i] = True
+            s2_matches[j] = True
+            matches += 1
+            break
+    if not matches:
+        return 0.0
+    transpositions = 0
+    k = 0
+    for i in range(len1):
+        if not s1_matches[i]:
+            continue
+        while not s2_matches[k]:
+            k += 1
+        if s1[i] != s2[k]:
+            transpositions += 1
+        k += 1
+    jaro = (matches / len1 + matches / len2 + (matches - transpositions / 2.0) / matches) / 3.0
+    prefix = 0
+    for c1, c2 in zip(s1, s2):
+        if c1 == c2 and prefix < 4:
+            prefix += 1
+        else:
+            break
+    return jaro + prefix * 0.1 * (1.0 - jaro)
+
+
+def are_lasa_confusion_pair(stem_a: str, stem_b: str) -> bool:
+    """Return True when two brand/generic stems belong to a curated LASA confusion pair."""
+    a = extract_brand_stem(stem_a) or normalize_for_linking(stem_a)
+    b = extract_brand_stem(stem_b) or normalize_for_linking(stem_b)
+    if not a or not b or a == b:
+        return False
+    for neighbor_stem, _disp, _comp in HIGH_ALERT_LASA_PAIRS.get(a, ()):
+        if neighbor_stem == b:
+            return True
+    for neighbor_stem, _disp, _comp in HIGH_ALERT_LASA_PAIRS.get(b, ()):
+        if neighbor_stem == a:
+            return True
+    return False
 
 
 def parse_strength_mg(text: str) -> float | None:
@@ -455,14 +525,66 @@ def _make_link_result(
     matched_alias: str,
     matched_stem: str,
     from_index: bool,
+    suggestions: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     key = "entry_data" if from_index else "entry"
-    return {
+    result = {
         key: obj,
         "confidence": confidence,
         "method": method,
         "matched_alias": matched_alias,
         "matched_stem": matched_stem,
+    }
+    if suggestions is not None:
+        result["suggestions"] = suggestions
+    return result
+
+
+def _collect_fuzzy_candidates(
+    ocr_queries: list[str],
+    *,
+    index: Any = None,
+    mem: dict[str, Any] | None = None,
+    trigram_limit: int = 80,
+    phonetic_limit: int = 60,
+) -> dict[str, Any]:
+    candidate_stems: dict[str, Any] = {}
+    if index is not None:
+        for stem, row in index.search_trigrams(ocr_queries, limit=trigram_limit):
+            candidate_stems.setdefault(stem, row)
+        for variant in ocr_queries:
+            pkey = phonetic_key(variant)
+            if pkey:
+                for stem, row in index.search_phonetic(pkey, limit=phonetic_limit):
+                    candidate_stems.setdefault(stem, row)
+    elif mem is not None:
+        from collections import Counter
+
+        stems_dict = mem["stems"]
+        trigram_hits: Counter[str] = Counter()
+        for variant in ocr_queries:
+            for gram in extract_trigrams(variant):
+                for stem in mem["trigrams"].get(gram, ()):
+                    trigram_hits[stem] += 1
+        for stem, _count in trigram_hits.most_common(trigram_limit):
+            if stem not in candidate_stems:
+                candidate_stems[stem] = stems_dict[stem][1]
+        for variant in ocr_queries:
+            pkey = phonetic_key(variant)
+            if pkey:
+                for stem in mem["phonetic"].get(pkey, ())[:phonetic_limit]:
+                    if stem not in candidate_stems:
+                        candidate_stems[stem] = stems_dict[stem][1]
+    return candidate_stems
+
+
+def _format_suggestion(stem: str, obj: Any, score: float) -> dict[str, Any]:
+    name, comp, _form = _entry_fields(obj)
+    return {
+        "name": name or stem.title(),
+        "stem": stem,
+        "composition": comp,
+        "score": round(float(score), 4),
     }
 
 
@@ -526,28 +648,7 @@ def link_medication_candidate(
             return _make_link_result(best_obj, confidence=conf, method="fuzzy_ocr", matched_alias=best_alias, matched_stem=variant, from_index=False)
 
     # 4. Candidate retrieval via FTS5 trigram + phonetic index (or lazy memory cache).
-    candidate_stems: dict[str, Any] = {}
-
-    if index is not None:
-        for stem, row in index.search_trigrams(ocr_queries, limit=60):
-            candidate_stems.setdefault(stem, row)
-        for variant in ocr_queries:
-            pkey = phonetic_key(variant)
-            if pkey:
-                for stem, row in index.search_phonetic(pkey, limit=40):
-                    candidate_stems.setdefault(stem, row)
-    elif mem is not None:
-        stems_dict = mem["stems"]
-        for variant in ocr_queries:
-            for gram in extract_trigrams(variant):
-                for stem in mem["trigrams"].get(gram, ())[:30]:
-                    if stem not in candidate_stems:
-                        candidate_stems[stem] = stems_dict[stem][1]
-            pkey = phonetic_key(variant)
-            if pkey:
-                for stem in mem["phonetic"].get(pkey, ())[:30]:
-                    if stem not in candidate_stems:
-                        candidate_stems[stem] = stems_dict[stem][1]
+    candidate_stems = _collect_fuzzy_candidates(ocr_queries, index=index, mem=mem)
 
     best_stem = ""
     best_base_sim = 0.0
@@ -566,20 +667,94 @@ def link_medication_candidate(
             best_stem = stem
             best_obj = obj
 
-    if not best_stem or best_obj is None:
+    if best_stem and best_obj is not None:
+        best_obj, best_alias = _best_variant_for_stem(
+            best_stem, best_obj, dosage=dosage, dosage_form=dosage_form, index=index, lexicon=lexicon,
+        )
+        confidence = round(min(0.99, max(0.0, best_base_sim)), 4)
+        return _make_link_result(
+            best_obj,
+            confidence=confidence,
+            method="fuzzy_ocr",
+            matched_alias=best_alias,
+            matched_stem=best_stem,
+            from_index=index is not None,
+        )
+
+    # 5. LASA-safe cursive fuzzy grounding for out-of-lexicon 1-2 char near-misses.
+    # Sort and enforce margins strictly on pure orthographic + phonetic similarity
+    # (never let dosage-form heuristics snap a tied antibiotic vs. cough syrup pair).
+    # Ignore whitespace so short abbreviations like "M &FI" ("m fi", 3 letters)
+    # do not fuzzy-ground onto 4-letter brands such as "M Fix".
+    if len(query_stem.replace(" ", "")) < 4:
+        return None
+    query_pkey = phonetic_key(query_stem)
+    scored_ground: list[tuple[float, str, Any, frozenset[str]]] = []
+    for stem, obj in candidate_stems.items():
+        if len(stem.replace(" ", "")) < 4:
+            continue
+        plain_ed = _plain_levenshtein(query_stem, stem)
+        if plain_ed > FUZZY_GROUND_MAX_EDIT_DIST:
+            continue
+        edit_sim = ocr_similarity(query_stem, stem)
+        jw_sim = jaro_winkler_similarity(query_stem, stem)
+        if edit_sim < FUZZY_GROUND_MIN_EDIT_SIM or jw_sim < FUZZY_GROUND_MIN_JW:
+            continue
+        same_phonetic = bool(query_pkey and phonetic_key(stem) == query_pkey)
+        base_combo = (0.5 * edit_sim) + (0.5 * jw_sim) + (0.04 if same_phonetic else 0.0)
+        if base_combo < FUZZY_GROUND_MIN_SCORE:
+            continue
+        _name, comp, _form = _entry_fields(obj)
+        scored_ground.append((base_combo, stem, obj, normalized_salt_set(comp)))
+
+    if not scored_ground:
         return None
 
+    scored_ground.sort(key=lambda row: (-row[0], row[1]))
+    top_base, top_stem, top_obj, top_salts = scored_ground[0]
+    suggestions = [
+        _format_suggestion(stem, obj, base_combo)
+        for base_combo, stem, obj, _salts in scored_ground[:FUZZY_GROUND_MAX_SUGGESTIONS]
+    ]
+
+    is_ambiguous = False
+    if len(scored_ground) >= 2:
+        second_base, second_stem, _second_obj, _second_salts = scored_ground[1]
+        if (top_base - second_base) < FUZZY_GROUND_MIN_MARGIN:
+            is_ambiguous = True
+        else:
+            for cand_base, cand_stem, _cand_obj, cand_salts in scored_ground[1:]:
+                if (top_base - cand_base) > FUZZY_GROUND_LASA_MARGIN:
+                    break
+                if are_lasa_confusion_pair(top_stem, cand_stem) and (
+                    not top_salts or not cand_salts or top_salts != cand_salts
+                ):
+                    is_ambiguous = True
+                    break
+
+    if is_ambiguous:
+        return _make_link_result(
+            None,
+            confidence=round(min(0.99, max(0.0, top_base)), 4),
+            method="ambiguous_fuzzy",
+            matched_alias="",
+            matched_stem="",
+            from_index=index is not None,
+            suggestions=suggestions,
+        )
+
     best_obj, best_alias = _best_variant_for_stem(
-        best_stem, best_obj, dosage=dosage, dosage_form=dosage_form, index=index, lexicon=lexicon,
+        top_stem, top_obj, dosage=dosage, dosage_form=dosage_form, index=index, lexicon=lexicon,
     )
-    confidence = round(min(0.99, max(0.0, best_base_sim)), 4)
+    confidence = round(min(0.99, max(0.0, top_base)), 4)
     return _make_link_result(
         best_obj,
         confidence=confidence,
-        method="fuzzy_ocr",
+        method="fuzzy_ground",
         matched_alias=best_alias,
-        matched_stem=best_stem,
+        matched_stem=top_stem,
         from_index=index is not None,
+        suggestions=suggestions[:3],
     )
 
 

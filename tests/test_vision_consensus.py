@@ -11,10 +11,11 @@ from simpliscribe.benchmark import format_comparison_table, run_benchmark
 from simpliscribe.config import Settings
 from simpliscribe.consensus import (
     ground_vlm_medications,
+    reconcile_medications,
     run_consensus_pipeline,
     should_invoke_vision,
 )
-from simpliscribe.inference import structure_medications
+from simpliscribe.inference import normalize_llm_json, structure_medications
 from simpliscribe.reporting import build_pdf_report
 from simpliscribe.vision_client import (
     MAX_VISION_IMAGE_DIM,
@@ -23,6 +24,7 @@ from simpliscribe.vision_client import (
     build_vision_request_payload,
     encode_document_for_vision,
     extract_medications_with_vision,
+    parse_vision_chat_response,
     resolve_vision_endpoint_url,
 )
 
@@ -418,3 +420,58 @@ def test_synthetic_handwriting_consensus_benchmark_with_mocked_vlm(tmp_path, mon
 
     table = format_comparison_table(consensus_run, baseline)
     assert "consensus.agreement_rate" in table
+
+
+def test_consensus_fuzzy_deduplicates_near_misses_and_blocks_lasa_merge():
+    ocr_meds = [
+        {"name": "Neyroxew", "raw_extracted_name": "Neyroxew", "match_method": "unmatched", "type": "Medication", "dosage": "N/A", "frequency": "three times daily", "duration": "5 days", "composition": "", "sig": {}, "review_reasons": []},
+        {"name": "Desolo?", "raw_extracted_name": "Desolo?", "match_method": "unmatched", "type": "Medication", "dosage": "N/A", "frequency": "once daily", "duration": "7 days", "composition": "", "sig": {}, "review_reasons": []},
+    ]
+    vlm_meds = [
+        {"name": "Nexxoxen", "raw_extracted_name": "Nexxoxen", "match_method": "unmatched", "type": "Tablet", "dosage": "N/A", "frequency": "three times daily", "duration": "5 days", "composition": "", "sig": {}, "review_reasons": []},
+        {"name": "Desolen", "raw_extracted_name": "Desolen", "match_method": "unmatched", "type": "Tablet", "dosage": "N/A", "frequency": "once daily", "duration": "7 days", "composition": "", "sig": {}, "review_reasons": []},
+    ]
+    reconciled = reconcile_medications(ocr_meds, vlm_meds, mode="dual_consensus", vision_used=True)
+    assert len(reconciled["medications"]) == 2
+    assert reconciled["consensus"]["conflict_count"] == 2
+    assert reconciled["consensus"]["ocr_only_count"] == 0
+    assert reconciled["consensus"]["vlm_only_count"] == 0
+    assert all(m["consensus_status"] == "conflict" for m in reconciled["medications"])
+    assert all(m["requires_review"] is True for m in reconciled["medications"])
+
+    # Known LASA pair (Celebrex vs Celexa / Lasix vs Losar) must NEVER fuzzy-merge.
+    lasa_ocr = [{"name": "Lasix", "raw_extracted_name": "Lasix", "match_method": "exact", "type": "Tablet", "dosage": "40 mg", "frequency": "once daily", "duration": "7 days", "composition": "Furosemide (40mg)", "sig": {}, "review_reasons": []}]
+    lasa_vlm = [{"name": "Losar", "raw_extracted_name": "Losar", "match_method": "exact", "type": "Tablet", "dosage": "50 mg", "frequency": "once daily", "duration": "30 days", "composition": "Losartan (50mg)", "sig": {}, "review_reasons": []}]
+    lasa_reconciled = reconcile_medications(lasa_ocr, lasa_vlm, mode="dual_consensus", vision_used=True)
+    assert len(lasa_reconciled["medications"]) == 2
+    assert lasa_reconciled["consensus"]["conflict_count"] == 0
+    assert lasa_reconciled["consensus"]["ocr_only_count"] == 1
+    assert lasa_reconciled["consensus"]["vlm_only_count"] == 1
+
+
+def test_vision_max_image_edge_downscales_preserving_aspect_ratio(tmp_path, monkeypatch):
+    import base64
+    from io import BytesIO
+
+    png_path = _create_sample_png(tmp_path / "oversized.png", size=(2560, 1280))
+    assert Settings(ocr_cache_dir=tmp_path / "cache").vision_max_image_edge == 1280
+    with pytest.raises(RuntimeError, match="VISION_MAX_IMAGE_EDGE"):
+        Settings(ocr_cache_dir=tmp_path / "cache", vision_max_image_edge=0).validate_runtime()
+
+    monkeypatch.setattr("simpliscribe.vision_client.settings", Settings(ocr_cache_dir=tmp_path / "cache"))
+    uri = encode_document_for_vision(file_path=png_path)[0]
+    img = Image.open(BytesIO(base64.b64decode(uri.split(",", 1)[1])))
+    assert img.size == (1280, 640)
+
+    monkeypatch.setattr("simpliscribe.vision_client.settings", Settings(ocr_cache_dir=tmp_path / "cache", vision_max_image_edge=800))
+    uri_800 = encode_document_for_vision(file_path=png_path)[0]
+    img_800 = Image.open(BytesIO(base64.b64decode(uri_800.split(",", 1)[1])))
+    assert img_800.size == (800, 400)
+
+
+def test_parse_vision_chat_response_tracks_unnamed_rows_and_strips_think_tags():
+    raw = '<think>reading handwriting</think>\n{"patient_name":"N/A","doctor_name":"N/A","date":"19/12/2026","medications":[{"name":"N/A","type":"Tablet","dosage":"N/A","frequency":"OD","duration":"5 days"}]}'
+    assert normalize_llm_json(raw)["date"] == "19/12/2026"
+    parsed = parse_vision_chat_response({"choices": [{"message": {"content": raw}}]})
+    assert parsed["medications"] == []
+    assert parsed["skipped_unnamed_count"] == 1

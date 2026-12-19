@@ -307,3 +307,72 @@ def test_real_lexicon_staples_clear_while_true_lasa_pairs_fire():
     )
     assert len(more_lasa["medications"]) == 5
     assert all(m["lasa_risk"] is True for m in more_lasa["medications"])
+
+
+def test_lasa_safe_fuzzy_grounding_snaps_clear_miss_and_refuses_ambiguous_or_lasa(tmp_path):
+    telmiva = _entry("Telmiva 40mg Tablet", "Telmisartan (40mg)")
+    desolon = _entry("Desolon 0.02mg Tablet", "Ethinyl Estradiol (0.02mg) + Desogestrel (0.15mg)")
+    melpred = _entry("Melpred 1000mg Injection", "Methylprednisolone (1000mg)")
+    brodin = _entry("Brodin Syrup", "Bromhexine (8mg)")
+    broden = _entry("Broden 250mg Tablet", "Ciprofloxacin (250mg)")
+    lasix = _entry("Lasix Tablet", "Furosemide (40mg)")
+    losar = _entry("Losar 50 Tablet", "Losartan (50mg)")
+
+    m_fix = _entry("M Fix 200mg Tablet", "Cefixime (200mg)")
+
+    lexicon = {
+        "telmiva 40mg tablet": telmiva,
+        "desolon 0.02mg tablet": desolon,
+        "melpred 1000mg injection": melpred,
+        "brodin syrup": brodin,
+        "broden 250mg tablet": broden,
+        "lasix tablet": lasix,
+        "losar 50 tablet": losar,
+        "m fix 200mg tablet": m_fix,
+    }
+    index_path = tmp_path / "fuzzy_ground.sqlite"
+    write_index(index_path, lexicon, "test-fp")
+    index = RequiredLexiconIndex(index_path)
+
+    # Clear 1-char cursive near-miss snaps cleanly with fuzzy_ground.
+    for raw_q, expected_stem in (("temiva", "telmiva"), ("desolen", "desolon"), ("melprid", "melpred")):
+        res = link_medication_candidate([raw_q], dosage_form="Tablet", index=index)
+        assert res is not None
+        assert res["method"] == "fuzzy_ground"
+        assert res["matched_stem"] == expected_stem
+
+    # Exact valid lexicon drug is NEVER rewritten.
+    exact_res = link_medication_candidate(["lasix"], index=index)
+    assert exact_res is not None
+    assert exact_res["method"] == "exact"
+    assert exact_res["matched_stem"] == "lasix"
+
+    # Tied antibiotic vs. cough syrup (Brodn -> Broden/Brodin) MUST stay ambiguous_fuzzy.
+    tie_res = link_medication_candidate(["brodn"], dosage_form="Tablet", index=index)
+    assert tie_res is not None
+    assert tie_res["method"] == "ambiguous_fuzzy"
+    assert tie_res["entry_data"] is None
+    assert {s["stem"] for s in tie_res["suggestions"]} >= {"broden", "brodin"}
+
+    # Short spaced abbreviations ("M &FI" -> "m fi", 3 letters) MUST NOT snap to "M Fix".
+    assert link_medication_candidate(["M &FI"], index=index) is None
+
+    # Real lexicon check: end-to-end build preserves raw_extracted_name and flags requires_review=True.
+    parsed = structure_medications("1. Tab Desolen OD x 5 days\n2. Tab Temiva OD x 5 days")
+    by_raw = {m["raw_extracted_name"]: m for m in parsed["medications"]}
+    assert by_raw["Desolen"]["name"] == "Desolon"
+    assert by_raw["Desolen"]["match_method"] == "fuzzy_ground"
+    assert by_raw["Desolen"]["requires_review"] is True
+    assert by_raw["Temiva"]["name"] == "Temiva"
+    assert by_raw["Temiva"]["match_method"] == "ambiguous_fuzzy"
+    assert by_raw["Temiva"]["requires_review"] is True
+    assert by_raw["Temiva"].get("candidate_suggestions")
+
+
+def test_junk_filter_rejects_numbered_dosage_form_prefixes():
+    for noise in ("1.Tab", "1. Tab", "2.Cap", "3. Syp", "4.Inj", "5.Susp"):
+        assert inference.is_junk_medication(noise) is True
+    assert inference.is_junk_medication("Ambrox") is False
+    parsed = structure_medications("1.Tab\nFuπOH 1-1-1 x 5 days\nAmbrox OD x 5 days")
+    assert all(m["name"] != "1.Tab" for m in parsed["medications"])
+    assert any(m["name"] == "Ambrox" for m in parsed["medications"])

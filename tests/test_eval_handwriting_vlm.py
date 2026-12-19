@@ -138,3 +138,40 @@ def test_eval_handwriting_vlm_compares_modes_rescues_and_hallucinations(tmp_path
 def test_gitignore_blocks_tmp_real_handwriting_directory():
     gitignore_lines = [line.strip() for line in Path(".gitignore").read_text(encoding="utf-8").splitlines()]
     assert "tmp/" in gitignore_lines
+
+
+def test_score_case_name_first_alignment_avoids_false_rescue_and_drop():
+    case = {
+        "id": "rxhb-01",
+        "label": "RxHandBD sheet 01",
+        "expected_medications": [
+            {"name": "Ambrox", "type": "Tablet", "dosage": "", "frequency": "once daily", "duration": "5 days"},
+            {"name": "Inderal", "type": "Tablet", "dosage": "", "frequency": "once daily", "duration": "7 days"},
+            {"name": "Azibact", "type": "Tablet", "dosage": "", "frequency": "twice daily", "duration": "3 days"},
+            {"name": "Tenocab", "type": "Tablet", "dosage": "", "frequency": "three times daily", "duration": "5 days"},
+        ],
+    }
+    ocr_actual = [
+        {"name": "Ambrox", "type": "Medication", "dosage": "N/A", "frequency": "Refer to prescription", "duration": "N/A"},
+        {"name": "Azibact", "type": "Medication", "dosage": "N/A", "frequency": "Refer to prescription", "duration": "N/A"},
+    ]
+    vlm_actual = [
+        {"name": "Ambrox", "type": "Medication", "dosage": "N/A", "frequency": "Refer to prescription", "duration": "N/A"},
+        {"name": "Azibact", "type": "Medication", "dosage": "N/A", "frequency": "Refer to prescription", "duration": "N/A"},
+        {"name": "Indocin", "type": "Tablet", "dosage": "N/A", "frequency": "once daily", "duration": "7 days"},
+        {"name": "Meraill", "type": "Tablet", "dosage": "N/A", "frequency": "three times daily", "duration": "5 days"},
+    ]
+
+    ocr_scored = benchmark.score_case(case, ocr_actual)
+    vlm_scored = benchmark.score_case(case, vlm_actual)
+    ocr_matched = {fr["expected"] for fr in ocr_scored.field_results if fr["field"] == "name" and fr["matched"]}
+    vlm_matched = {fr["expected"] for fr in vlm_scored.field_results if fr["field"] == "name" and fr["matched"]}
+    assert ocr_matched == {"Ambrox", "Azibact"}
+    assert vlm_matched == {"Ambrox", "Azibact"}
+
+    diffs = eval_handwriting_vlm.collect_vlm_disagreements({
+        "ocr_only": {"cases": [{"id": "rxhb-01", "label": "Rx 01", "actual": ocr_actual, "field_results": ocr_scored.field_results}]},
+        "vlm_fallback": {"cases": [{"id": "rxhb-01", "label": "Rx 01", "actual": vlm_actual, "field_results": vlm_scored.field_results}]},
+    })
+    assert not any(d["outcome"] in {"rescued", "dropped"} for d in diffs)
+    assert {d["drug"] for d in diffs if d["outcome"] == "hallucinated"} == {"Indocin", "Meraill"}

@@ -119,24 +119,25 @@ def _summarize_mode(mode: str, result: dict[str, Any]) -> dict[str, Any]:
 
 def _case_drug_sets(case_result: dict[str, Any]) -> tuple[dict[str, str], dict[str, str]]:
     """Return `(matched_expected_map, hallucinated_actual_map)` keyed by normalized drug name."""
-    matched: dict[str, str] = {}
-    expected_norm_names: set[str] = set()
+    expected_names: dict[str, str] = {}
     for fr in case_result.get("field_results") or []:
         if fr.get("field") != "name":
             continue
         exp_raw = str(fr.get("expected") or "").strip()
         exp_norm = benchmark.normalize_for_score(exp_raw)
-        if exp_norm:
-            expected_norm_names.add(exp_norm)
-            if fr.get("matched") and exp_norm not in matched:
-                matched[exp_norm] = exp_raw
+        if exp_norm and exp_norm not in expected_names:
+            expected_names[exp_norm] = exp_raw
 
-    hallucinated: dict[str, str] = {}
+    actual_names: dict[str, str] = {}
     for med in case_result.get("actual") or []:
         act_raw = str(med.get("name") or "").strip()
         act_norm = benchmark.normalize_for_score(act_raw)
-        if act_norm and act_norm not in expected_norm_names and act_norm not in hallucinated:
-            hallucinated[act_norm] = act_raw
+        if act_norm and act_norm not in actual_names:
+            actual_names[act_norm] = act_raw
+
+    # Pair strictly by normalized drug name so row ordering/alignment cannot fabricate rescues or drops.
+    matched = {norm: expected_names[norm] for norm in expected_names if norm in actual_names}
+    hallucinated = {norm: actual_names[norm] for norm in actual_names if norm not in expected_names}
     return matched, hallucinated
 
 

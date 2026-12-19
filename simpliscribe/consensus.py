@@ -11,8 +11,10 @@ import numpy as np
 
 from .config import settings
 from .entity_linker import (
+    are_lasa_confusion_pair,
     detect_duplicate_salts,
     extract_brand_stem,
+    jaro_winkler_similarity,
     normalize_for_linking,
     normalized_salt_set,
     ocr_similarity,
@@ -98,7 +100,7 @@ def ground_vlm_medications(raw_vlm_meds: Sequence[Mapping[str, Any]]) -> list[di
         match = find_medicine_match(candidate_name, dosage=dosage, dosage_form=med_type)
         entry = match.entry if match else None
         resolved_name = candidate_name
-        if match is not None and match.method == "fuzzy_ocr" and match.matched_stem:
+        if match is not None and match.method in {"fuzzy_ocr", "fuzzy_ground"} and match.matched_stem:
             resolved_name = title_case(match.matched_stem)
         elif entry is not None and resolved_name == "Unknown medication":
             resolved_name = canonicalize_medicine_name(entry.name)
@@ -169,7 +171,21 @@ def _canonical_salts_for_med(med: Mapping[str, Any]) -> frozenset[str]:
     return normalized_salt_set(comp)
 
 
-def _alignment_score(ocr_med: Mapping[str, Any], vlm_med: Mapping[str, Any]) -> float:
+def _token_overlap(a: str, b: str) -> float:
+    t1 = set(normalize_for_linking(a).split())
+    t2 = set(normalize_for_linking(b).split())
+    if not t1 or not t2:
+        return 0.0
+    return len(t1 & t2) / max(len(t1 | t2), 1)
+
+
+def _alignment_score(
+    ocr_med: Mapping[str, Any],
+    vlm_med: Mapping[str, Any],
+    *,
+    o_idx: int = 0,
+    v_idx: int = 0,
+) -> float:
     ocr_stem = extract_brand_stem(str(ocr_med.get("name") or ""))
     vlm_stem = extract_brand_stem(str(vlm_med.get("name") or ""))
     if ocr_stem and vlm_stem and ocr_stem == vlm_stem:
@@ -180,11 +196,48 @@ def _alignment_score(ocr_med: Mapping[str, Any], vlm_med: Mapping[str, Any]) -> 
     if ocr_salts and vlm_salts and ocr_salts == vlm_salts:
         return 2.0
 
+    # Never fuzzy-merge known LASA confusion pairs or two distinct exact-matched drugs with different salts.
+    ocr_method = str(ocr_med.get("match_method") or "")
+    vlm_method = str(vlm_med.get("match_method") or "")
+    if ocr_stem and vlm_stem and are_lasa_confusion_pair(ocr_stem, vlm_stem):
+        return 0.0
+    if ocr_method == "exact" and vlm_method == "exact" and ocr_salts and vlm_salts and ocr_salts != vlm_salts:
+        return 0.0
+
+    pos_gap = abs(o_idx - v_idx)
+    pos_bonus = 0.08 if pos_gap == 0 else (0.04 if pos_gap == 1 else 0.0)
+
+    stem_pairs: list[tuple[str, str]] = []
     if ocr_stem and vlm_stem:
-        sim = ocr_similarity(ocr_stem, vlm_stem)
-        if sim >= 0.72:
-            return 1.0 + sim
-    return 0.0
+        stem_pairs.append((ocr_stem, vlm_stem))
+    raw_ocr_stem = extract_brand_stem(str(ocr_med.get("raw_extracted_name") or ""))
+    raw_vlm_stem = extract_brand_stem(str(vlm_med.get("raw_extracted_name") or ""))
+    if raw_ocr_stem and raw_vlm_stem and (raw_ocr_stem, raw_vlm_stem) not in stem_pairs:
+        stem_pairs.append((raw_ocr_stem, raw_vlm_stem))
+    if ocr_stem and raw_vlm_stem and (ocr_stem, raw_vlm_stem) not in stem_pairs:
+        stem_pairs.append((ocr_stem, raw_vlm_stem))
+    if raw_ocr_stem and vlm_stem and (raw_ocr_stem, vlm_stem) not in stem_pairs:
+        stem_pairs.append((raw_ocr_stem, vlm_stem))
+
+    best_fuzzy = 0.0
+    both_exact_different = ocr_method == "exact" and vlm_method == "exact"
+    for s1, s2 in stem_pairs:
+        if are_lasa_confusion_pair(s1, s2):
+            continue
+        sim = ocr_similarity(s1, s2)
+        jw = jaro_winkler_similarity(s1, s2)
+        tok = _token_overlap(s1, s2)
+        if sim >= 0.72 or tok >= 0.60:
+            best_fuzzy = max(best_fuzzy, 1.0 + max(sim, tok) + pos_bonus)
+        elif (
+            not both_exact_different
+            and min(len(s1), len(s2)) >= 5
+            and ((sim >= 0.60 and jw >= 0.74) or (sim >= 0.68 and jw >= 0.85))
+        ):
+            # Merge OCR vs. VLM cursive near-misses (e.g. Neyroxew/Nexxoxen, Desolo?/Desolen)
+            # into a single conflict row instead of emitting duplicate rows.
+            best_fuzzy = max(best_fuzzy, 1.0 + (0.5 * (sim + jw)) + pos_bonus)
+    return best_fuzzy
 
 
 def _normalized_field_for_diff(field: str, value: Any) -> str:
@@ -296,7 +349,7 @@ def reconcile_medications(
     pair_candidates: list[tuple[float, int, int]] = []
     for o_idx, o_med in enumerate(ocr_items):
         for v_idx, v_med in enumerate(vlm_items):
-            score = _alignment_score(o_med, v_med)
+            score = _alignment_score(o_med, v_med, o_idx=o_idx, v_idx=v_idx)
             if score > 0.0:
                 pair_candidates.append((score, o_idx, v_idx))
     pair_candidates.sort(key=lambda row: (-row[0], row[1], row[2]))
