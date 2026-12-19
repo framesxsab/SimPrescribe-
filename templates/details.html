@@ -175,9 +175,19 @@
                                     <td data-label="Medicine" class="px-6 py-4 align-top">
                                         <div class="font-bold text-slate-900 text-sm" data-live-name>{{ med.name }}</div>
                                         <div class="text-[10px] uppercase tracking-wide font-semibold text-slate-500 mt-0.5" data-live-type>{{ med.type }}</div>
-                                        {% if med.match_method == 'fuzzy_ocr' and med.raw_extracted_name %}
+                                        <div data-live-ocr-source>
+                                        {% if med.raw_extracted_name and med.match_method in ('fuzzy_ocr', 'fuzzy_ground', 'ambiguous_fuzzy') and med.raw_extracted_name != med.name %}
                                         <div class="mt-1 text-[10px] text-slate-600">OCR text: {{ med.raw_extracted_name }}</div>
                                         {% endif %}
+                                        </div>
+                                        <div data-live-match-badge>
+                                        {% if med.match_method == 'ambiguous_fuzzy' %}
+                                        <div class="ambiguous-badge">Ambiguous match</div>
+                                        {% if med.candidate_suggestions %}
+                                        <div class="ambiguous-candidates-hint">Candidates: {% for cand in med.candidate_suggestions[:3] %}{{ cand.name or cand.stem }}{% if not loop.last %}, {% endif %}{% endfor %}</div>
+                                        {% endif %}
+                                        {% endif %}
+                                        </div>
                                         {% if med.consensus_status == 'agreed' %}
                                         <div class="consensus-badge consensus-badge-agreed">Agreed (OCR + Vision)</div>
                                         {% elif med.consensus_status == 'conflict' %}
@@ -359,12 +369,41 @@
                     <div id="review-medications" class="mt-4 space-y-4">
                         {% for med in analysis.medications %}
                         {% set med_index = loop.index0 %}
+                        {% set med_number = loop.index %}
+                        {% set is_ambiguous_fuzzy = med.match_method == 'ambiguous_fuzzy' and med.candidate_suggestions %}
                         <fieldset class="rounded-xl border border-teal-200 bg-white p-3" data-medication-index="{{ med_index }}">
-                            <legend class="px-1 text-xs font-bold text-teal-800">Medication {{ loop.index }}</legend>
+                            <legend class="px-1 text-xs font-bold text-teal-800">Medication {{ med_number }}</legend>
                             {% for field in ['name', 'type', 'dosage', 'frequency', 'duration'] %}
                             <label class="mt-2 block text-[10px] font-bold uppercase tracking-wide text-slate-500">{{ field }}
                                 <input data-field="{{ field }}" value="{{ med[field] or '' }}" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs normal-case tracking-normal text-slate-900">
                             </label>
+                            {% if field == 'name' %}
+                            <div class="candidate-suggestions-panel" data-candidate-panel="{{ med_index }}" data-med-number="{{ med_number }}"{% if not is_ambiguous_fuzzy %} hidden{% endif %}>
+                                <p class="candidate-suggestions-title" data-candidate-title{% if not is_ambiguous_fuzzy %} hidden{% endif %}>Ambiguous match — choose candidate</p>
+                                <p class="candidate-suggestions-meta" data-candidate-meta{% if not (is_ambiguous_fuzzy and med.raw_extracted_name and med.raw_extracted_name != med.name) %} hidden{% endif %}>OCR read: {{ med.raw_extracted_name or '' }}</p>
+                                <div class="candidate-chip-list" data-candidate-list role="group" aria-label="Suggested medicine candidates for Medication {{ med_number }}">
+                                    {% if is_ambiguous_fuzzy %}
+                                    {% for cand in med.candidate_suggestions %}
+                                    {% set cand_name = cand.name or cand.stem or '' %}
+                                    {% if cand_name %}
+                                    <button type="button" class="candidate-chip" data-candidate-apply="true" data-med-index="{{ med_index }}" data-value="{{ cand_name }}" data-score="{{ cand.score if cand.score is not none else '' }}" aria-pressed="false" aria-label="Use candidate {{ cand_name }}{% if cand.composition %} ({{ cand.composition }}){% endif %} for Medication {{ med_number }}">
+                                        <span class="candidate-chip-main">
+                                            <span class="candidate-chip-name">{{ cand_name }}</span>
+                                            {% if cand.score is not none %}
+                                            <span class="candidate-chip-score">{{ (cand.score * 100)|round|int }}%</span>
+                                            {% endif %}
+                                        </span>
+                                        {% if cand.composition %}
+                                        <span class="candidate-chip-comp">{{ cand.composition }}</span>
+                                        {% endif %}
+                                    </button>
+                                    {% endif %}
+                                    {% endfor %}
+                                    {% endif %}
+                                </div>
+                                <p class="candidate-suggestions-status" data-candidate-status role="status" aria-live="polite"></p>
+                            </div>
+                            {% endif %}
                             {% endfor %}
                             <div class="live-review-preview" data-live-preview="{{ med_index }}" aria-live="polite">
                                 {% if med.sig %}

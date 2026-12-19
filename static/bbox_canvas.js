@@ -95,7 +95,7 @@
     }
     if (
       med.requires_review ||
-      med.match_method === "fuzzy_ocr" ||
+      ["fuzzy_ocr", "fuzzy_ground", "ambiguous_fuzzy"].includes(med.match_method) ||
       (med.ocr_line_confidence != null && Number(med.ocr_line_confidence) < 0.8)
     ) {
       return { cls: "bbox-state-warning", label: "Needs review" };

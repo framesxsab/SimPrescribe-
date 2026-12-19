@@ -407,3 +407,133 @@ def test_multipage_vision_encoding_and_payload_blocks(tmp_path, monkeypatch):
 
     with pytest.raises(RuntimeError, match="VISION_MAX_PAGES"):
         Settings(ocr_cache_dir=tmp_path / "cache", vision_max_pages=0).validate_runtime()
+
+
+def test_ambiguous_fuzzy_candidate_chips_ssr_preview_and_resolve():
+    original_history = load_history()
+    analysis_id = "v05-ambiguous-candidate-chips"
+    try:
+        ambiguous_med = {
+            "name": "Brodn",
+            "raw_extracted_name": "Brodn",
+            "type": "Tablet",
+            "dosage": "250 mg",
+            "frequency": "Twice daily",
+            "duration": "5 days",
+            "match_method": "ambiguous_fuzzy",
+            "match_score": 0.94,
+            "requires_review": True,
+            "lasa_risk": False,
+            "candidate_suggestions": [
+                {
+                    "name": "Broden 250mg Tablet",
+                    "stem": "broden",
+                    "composition": "Ciprofloxacin (250mg)",
+                    "score": 0.94,
+                },
+                {
+                    "name": "Brodin Syrup",
+                    "stem": "brodin",
+                    "composition": "Bromhexine (8mg/10ml) + Guaifenesin (100mg/10ml)",
+                    "score": 0.94,
+                },
+            ],
+            "review_reasons": [
+                "Ambiguous medicine name — multiple close candidates found; verify against the original prescription (candidates: Broden 250mg Tablet, Brodin Syrup).",
+            ],
+            "dosing_flags": [],
+        }
+        append_history(
+            {
+                "id": analysis_id,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "filename": "ambiguous-rx.png",
+                "prescription_state": "review_required",
+                "processing_stage": "review_ready",
+                "review_status": "needs_review",
+                "raw_text": "1. Tab Brodn 250 mg BD x 5 days",
+                "medications": [ambiguous_med],
+                "pipeline": {"human_review_required": True},
+            },
+            owner_id="local",
+        )
+
+        # 1. SSR renders badge, candidate panel, and 1-click buttons with score + composition.
+        page_resp = client.get(f"/details/{analysis_id}")
+        assert page_resp.status_code == 200
+        html = page_resp.text
+        assert "Ambiguous match" in html
+        assert "Ambiguous match — choose candidate" in html
+        assert 'data-candidate-apply="true"' in html
+        assert 'data-value="Broden 250mg Tablet"' in html
+        assert 'data-value="Brodin Syrup"' in html
+        assert "Ciprofloxacin (250mg)" in html
+        assert "94%" in html
+
+        # 2. Editing frequency while leaving the ambiguous name keeps ambiguous_fuzzy + candidates.
+        csrf = csrf_for(client)
+        unresolved_resp = client.post(
+            f"/api/analyses/{analysis_id}/preview-review",
+            headers={"X-CSRF-Token": csrf},
+            json={
+                "medications": [
+                    {"name": "Brodn", "type": "Tablet", "dosage": "250 mg", "frequency": "1-0-1", "duration": "5 days"},
+                ]
+            },
+        )
+        assert unresolved_resp.status_code == 200
+        unresolved_med = unresolved_resp.json()["medications"][0]
+        assert unresolved_med["match_method"] == "ambiguous_fuzzy"
+        assert unresolved_med["requires_review"] is True
+        assert [c["stem"] for c in unresolved_med["candidate_suggestions"]] == ["broden", "brodin"]
+
+        # 3. Picking a candidate chip resolves exact match, clears suggestions, and preserves raw_extracted_name.
+        resolved_resp = client.post(
+            f"/api/analyses/{analysis_id}/preview-review",
+            headers={"X-CSRF-Token": csrf},
+            json={
+                "medications": [
+                    {
+                        "name": "Broden 250mg Tablet",
+                        "type": "Tablet",
+                        "dosage": "250 mg",
+                        "frequency": "Twice daily",
+                        "duration": "5 days",
+                    },
+                ]
+            },
+        )
+        assert resolved_resp.status_code == 200
+        resolved_med = resolved_resp.json()["medications"][0]
+        assert resolved_med["match_method"] == "exact"
+        assert resolved_med["raw_extracted_name"] == "Brodn"
+        assert "Ciprofloxacin" in resolved_med["composition"]
+        assert "candidate_suggestions" not in resolved_med
+
+        # 4. Saving persists the resolved selection and drops the ambiguous badge on reload.
+        save_resp = client.patch(
+            f"/api/analyses/{analysis_id}/review",
+            headers={"X-CSRF-Token": csrf},
+            json={
+                "status": "corrected",
+                "medications": [
+                    {
+                        "name": "Broden 250mg Tablet",
+                        "type": "Tablet",
+                        "dosage": "250 mg",
+                        "frequency": "Twice daily",
+                        "duration": "5 days",
+                    },
+                ],
+            },
+        )
+        assert save_resp.status_code == 200
+        saved = get_analysis_record(analysis_id)
+        assert saved["medications"][0]["match_method"] == "exact"
+        assert saved["medications"][0]["raw_extracted_name"] == "Brodn"
+        reloaded = client.get(f"/details/{analysis_id}")
+        assert reloaded.status_code == 200
+        assert "Ambiguous match — choose candidate" not in reloaded.text or 'data-candidate-panel="0" data-med-number="1" hidden' in reloaded.text
+        assert '<div class="ambiguous-badge">Ambiguous match</div>' not in reloaded.text
+    finally:
+        save_history(original_history)
