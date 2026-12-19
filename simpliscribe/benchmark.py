@@ -156,27 +156,60 @@ def score_case(
     matched_fields = 0
     total_fields = 0
 
-    # Extraction order is not clinically meaningful. Pair each expected row
-    # with the remaining actual row that matches the most labelled fields,
-    # then score any unmatched actual rows as false positives.
+    # Extraction order is not clinically meaningful. Align exact normalized
+    # drug-name matches first (so an unmatched expected row cannot steal an
+    # actual drug that belongs to a later expected row), then pair any
+    # remaining rows by the most matching labelled fields.
     unmatched_actual = list(enumerate(actual))
-    aligned_rows: list[tuple[dict[str, Any], dict[str, Any], int | None]] = []
-    for expected_med in expected:
-        if unmatched_actual:
+    paired_expected: dict[int, tuple[dict[str, Any], int]] = {}
+    used_actual_positions: set[int] = set()
+
+    def _field_match_count(exp_med: dict[str, Any], act_med: dict[str, Any]) -> int:
+        return sum(
+            normalize_for_score(exp_med.get(field, ""))
+            == normalize_for_score(act_med.get(field, ""))
+            and bool(normalize_for_score(exp_med.get(field, "")))
+            for field in SCORABLE_FIELDS
+        )
+
+    # Pass 1: exact normalized drug-name matches.
+    for exp_idx, expected_med in enumerate(expected):
+        exp_name = normalize_for_score(expected_med.get("name", ""))
+        if not exp_name:
+            continue
+        name_candidates = [
+            (actual_position, actual_med)
+            for actual_position, actual_med in unmatched_actual
+            if actual_position not in used_actual_positions
+            and normalize_for_score(actual_med.get("name", "")) == exp_name
+        ]
+        if name_candidates:
             actual_position, actual_med = max(
-                unmatched_actual,
-                key=lambda item: sum(
-                    normalize_for_score(expected_med.get(field, ""))
-                    == normalize_for_score(item[1].get(field, ""))
-                    and bool(normalize_for_score(expected_med.get(field, "")))
-                    for field in SCORABLE_FIELDS
-                ),
+                name_candidates,
+                key=lambda item: _field_match_count(expected_med, item[1]),
             )
-            unmatched_actual.remove((actual_position, actual_med))
+            used_actual_positions.add(actual_position)
+            paired_expected[exp_idx] = (actual_med, actual_position)
+
+    # Pass 2: best remaining field overlap for unmatched rows.
+    remaining_actual = [
+        item for item in unmatched_actual if item[0] not in used_actual_positions
+    ]
+    aligned_rows: list[tuple[dict[str, Any], dict[str, Any], int | None]] = []
+    for exp_idx, expected_med in enumerate(expected):
+        if exp_idx in paired_expected:
+            actual_med, actual_position = paired_expected[exp_idx]
+            aligned_rows.append((expected_med, actual_med, actual_position))
+        elif remaining_actual:
+            actual_position, actual_med = max(
+                remaining_actual,
+                key=lambda item: _field_match_count(expected_med, item[1]),
+            )
+            remaining_actual.remove((actual_position, actual_med))
             aligned_rows.append((expected_med, actual_med, actual_position))
         else:
             aligned_rows.append((expected_med, {}, None))
-    aligned_rows.extend(({}, actual_med, actual_position) for actual_position, actual_med in unmatched_actual)
+    aligned_rows.extend(({}, actual_med, actual_position) for actual_position, actual_med in remaining_actual)
 
     for index, (expected_med, actual_med, actual_position) in enumerate(aligned_rows):
         name_matched = bool(expected_med) and normalize_for_score(expected_med.get("name")) == normalize_for_score(actual_med.get("name"))

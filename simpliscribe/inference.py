@@ -137,11 +137,12 @@ class MedicineEntry:
 
 @dataclass(frozen=True)
 class MedicineMatch:
-    entry: MedicineEntry
+    entry: MedicineEntry | None
     confidence: float
     method: str
     matched_alias: str
     matched_stem: str = ""
+    suggestions: tuple[dict[str, Any], ...] = ()
 
 
 _DOSING_CONTINUATION_EXTRA = {
@@ -638,12 +639,14 @@ def _find_medicine_match_from_index(
     )
     if linked is None:
         return None
+    entry_data = linked.get("entry_data")
     return MedicineMatch(
-        _entry_from_index_row(linked["entry_data"]),
+        _entry_from_index_row(entry_data) if entry_data is not None else None,
         float(linked["confidence"]),
         str(linked["method"]),
         str(linked["matched_alias"]),
         str(linked.get("matched_stem") or ""),
+        tuple(linked.get("suggestions") or ()),
     )
 
 
@@ -675,11 +678,12 @@ def find_medicine_match(
     if linked is None:
         return None
     return MedicineMatch(
-        linked["entry"],
+        linked.get("entry"),
         float(linked["confidence"]),
         str(linked["method"]),
         str(linked["matched_alias"]),
         str(linked.get("matched_stem") or ""),
+        tuple(linked.get("suggestions") or ()),
     )
 
 
@@ -834,7 +838,7 @@ def extract_frequency(segment: str) -> str:
 
 
 def derive_name(segment: str, entry: MedicineEntry | None, match: MedicineMatch | None = None) -> str:
-    if match is not None and match.method == "fuzzy_ocr":
+    if match is not None and match.method in {"fuzzy_ocr", "fuzzy_ground"}:
         if match.matched_stem:
             return title_case(match.matched_stem)
         if entry is not None:
@@ -1115,10 +1119,25 @@ def build_medication_record(
         "lasa_neighbors": [],
     }
     review_reasons: list[str] = []
-    if payload["name"] == "Unknown medication" or entry is None:
+    if match is not None and match.method == "ambiguous_fuzzy":
+        cand_labels = ", ".join(
+            str(s.get("name") or s.get("stem") or "").strip()
+            for s in match.suggestions[:3]
+            if str(s.get("name") or s.get("stem") or "").strip()
+        )
+        reason = "Ambiguous medicine name — multiple close candidates found; verify against the original prescription"
+        if cand_labels:
+            reason += f" (candidates: {cand_labels})."
+        else:
+            reason += "."
+        review_reasons.append(reason)
+        payload["candidate_suggestions"] = [dict(s) for s in match.suggestions]
+    elif payload["name"] == "Unknown medication" or entry is None:
         review_reasons.append("Medicine name was not confirmed against the reference datasets.")
     elif match_method != "exact":
         review_reasons.append("Medicine name was fuzzy-matched from OCR text and must be confirmed.")
+        if match is not None and match.suggestions:
+            payload["candidate_suggestions"] = [dict(s) for s in match.suggestions]
     for field in ("dosage", "duration"):
         if payload[field] == "N/A":
             review_reasons.append(f"{field.title()} was not captured.")
@@ -1259,7 +1278,7 @@ Output:
 
 
 def normalize_llm_json(raw_response: str) -> dict[str, Any]:
-    cleaned = raw_response.strip()
+    cleaned = re.sub(r"<think>.*?</think>", "", str(raw_response or ""), flags=re.DOTALL | re.IGNORECASE).strip()
     if cleaned.startswith("```json"):
         cleaned = cleaned.replace("```json", "", 1).strip()
     if cleaned.startswith("```"):
@@ -1285,6 +1304,8 @@ JUNK_NAME_PATTERNS = [
     # Generic form text
     r"(?i)^(rx|sig|seg|sign|directions?|instructions?|date|age|sex|gender|weight|diagnosis|complaint|history|follow\s*up|next\s*visit|advice|steam\s+inhalation|warm\s+saline|plenty\s+of)\b",
     r"(?i)^(?:gm\s+or\s+ml|lot\s+no|no)\s*[:.]?",
+    # Numbered dosage-form prefixes (e.g. "1.Tab", "2. Cap")
+    r"(?i)^\d+\.\s*(?:tab|cap|syp|inj|susp)\b",
     # Pure numbers, single characters, or very short junk
     r"^[\d\s.,:;/\-\(\)\[\]]+$",
     # Unknown medication placeholder
@@ -1852,10 +1873,27 @@ def reevaluate_medications(
         med["dosing_flags"] = dosing_flags
 
         review_reasons: list[str] = []
-        if not typed_name or typed_name == "Unknown medication" or entry is None:
+        if match is not None and match.method == "ambiguous_fuzzy":
+            cand_labels = ", ".join(
+                str(s.get("name") or s.get("stem") or "").strip()
+                for s in match.suggestions[:3]
+                if str(s.get("name") or s.get("stem") or "").strip()
+            )
+            reason = "Ambiguous medicine name — multiple close candidates found; verify against the original prescription"
+            reason += f" (candidates: {cand_labels})." if cand_labels else "."
+            review_reasons.append(reason)
+            med["candidate_suggestions"] = [dict(s) for s in match.suggestions]
+            med["match_method"] = "ambiguous_fuzzy"
+            med["match_score"] = round(float(match.confidence), 4)
+        elif not typed_name or typed_name == "Unknown medication" or entry is None:
             review_reasons.append("Medicine name was not confirmed against the reference datasets.")
+            med.pop("candidate_suggestions", None)
         elif med.get("match_method") != "exact":
             review_reasons.append("Medicine name was fuzzy-matched from OCR text and must be confirmed.")
+            if match is not None and match.suggestions:
+                med["candidate_suggestions"] = [dict(s) for s in match.suggestions]
+        else:
+            med.pop("candidate_suggestions", None)
         if norm_dosage == "N/A":
             review_reasons.append("Dosage was not captured.")
         if effective_duration in {"", "N/A"} and compiled_sig.get("duration_days") is None:

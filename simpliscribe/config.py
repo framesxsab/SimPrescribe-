@@ -48,6 +48,7 @@ class Settings:
     vision_model: str = os.environ.get("VISION_MODEL", "")
     vision_timeout_seconds: float = float(os.environ.get("VISION_TIMEOUT_SECONDS", "45"))
     vision_max_pages: int = int(os.environ.get("VISION_MAX_PAGES", "3"))
+    vision_max_image_edge: int = int(os.environ.get("VISION_MAX_IMAGE_EDGE", "1280"))
     ocr_language: str = os.environ.get("OCR_LANGUAGE", "en")
     ocr_use_gpu: bool = os.environ.get("OCR_USE_GPU", "false").strip().lower() in {"1", "true", "yes", "on"}
     ocr_preprocess_enabled: bool = os.environ.get("OCR_PREPROCESS_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
@@ -117,6 +118,8 @@ class Settings:
             errors.append("VISION_TIMEOUT_SECONDS must be greater than 0")
         if self.vision_max_pages < 1:
             errors.append("VISION_MAX_PAGES must be at least 1")
+        if self.vision_max_image_edge < 1:
+            errors.append("VISION_MAX_IMAGE_EDGE must be at least 1")
         if errors:
             raise RuntimeError("Unsafe runtime configuration: " + "; ".join(errors))
 
