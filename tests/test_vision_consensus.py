@@ -82,6 +82,8 @@ def test_vision_endpoint_url_and_payload_formatting(tmp_path):
 
     payload = build_vision_request_payload(data_uris, "Qwen/Qwen2.5-VL-7B-Instruct")
     assert payload["model"] == "Qwen/Qwen2.5-VL-7B-Instruct"
+    assert payload["temperature"] == 0.0
+    assert payload["seed"] == 0
     assert payload["response_format"] == {"type": "json_object"}
     assert payload["messages"][1]["content"][1]["image_url"]["url"] == data_uri
 
@@ -253,11 +255,13 @@ def test_consensus_single_engine_hallucination_grounding_and_duplicate_salt():
     assert by_name["Crocin"]["consensus_status"] == "vlm_only"
     assert by_name["Crocin"]["requires_review"] is True
 
-    # Hallucinated drug name MUST be grounded through entity_linker -> unmatched -> requires_review=True.
-    hallucinated = by_name["Inventedhallucinator"]
-    assert hallucinated["consensus_status"] == "vlm_only"
-    assert hallucinated["match_method"] == "unmatched"
-    assert hallucinated["requires_review"] is True
+    # Hallucinated drug name with zero lexicon hit and zero OCR overlap MUST be demoted to review notes/telemetry.
+    assert "Inventedhallucinator" not in by_name
+    cons = fused["pipeline"]["consensus"]
+    assert cons["vlm_only_count"] == 1
+    assert cons["suppressed_vlm_ungrounded_count"] == 1
+    assert cons["suppressed_vlm_ungrounded"][0]["name"] == "Inventedhallucinator"
+    assert any("Inventedhallucinator" in w for w in fused["pipeline"]["warnings"])
 
     # Re-running detect_duplicate_salts catches Paracetamol shared by OCR Dolo + VLM Crocin.
     assert "paracetamol" in fused["duplicate_salts"]
@@ -447,6 +451,30 @@ def test_consensus_fuzzy_deduplicates_near_misses_and_blocks_lasa_merge():
     assert lasa_reconciled["consensus"]["conflict_count"] == 0
     assert lasa_reconciled["consensus"]["ocr_only_count"] == 1
     assert lasa_reconciled["consensus"]["vlm_only_count"] == 1
+
+
+def test_consensus_keeps_grounded_and_ocr_overlapping_vlm_only_but_demotes_ungrounded():
+    vlm_meds = [
+        {"name": "Desolon", "raw_extracted_name": "Desolen", "match_method": "fuzzy_ground", "type": "Tablet", "dosage": "N/A", "frequency": "once daily", "duration": "5 days", "composition": "Desogestrel", "sig": {}, "review_reasons": []},
+        {"name": "Brodn", "raw_extracted_name": "Brodn", "match_method": "ambiguous_fuzzy", "type": "Medication", "dosage": "N/A", "frequency": "Refer to prescription", "duration": "N/A", "composition": "", "sig": {}, "review_reasons": []},
+        {"name": "Xylodrug", "raw_extracted_name": "Xylodrug", "match_method": "unmatched", "type": "Tablet", "dosage": "10 mg", "frequency": "once daily", "duration": "3 days", "composition": "", "sig": {}, "review_reasons": []},
+        {"name": "Ghostmed", "raw_extracted_name": "Ghostmed", "match_method": "unmatched", "type": "Tablet", "dosage": "5 mg", "frequency": "once daily", "duration": "5 days", "composition": "", "sig": {}, "review_reasons": []},
+    ]
+    reconciled = reconcile_medications(
+        [],
+        vlm_meds,
+        mode="dual_consensus",
+        vision_used=True,
+        ocr_raw_text="Rx\n1. Tab Xylodrug 10 mg OD x 3 days",
+    )
+    kept_names = [m["name"] for m in reconciled["medications"]]
+    assert kept_names == ["Desolon", "Brodn", "Xylodrug"]
+    assert all(m["consensus_status"] == "vlm_only" and m["requires_review"] is True for m in reconciled["medications"])
+    cons = reconciled["consensus"]
+    assert cons["vlm_only_count"] == 3
+    assert cons["suppressed_vlm_ungrounded_count"] == 1
+    assert [row["name"] for row in cons["suppressed_vlm_ungrounded"]] == ["Ghostmed"]
+    assert any("Ghostmed" in w for w in reconciled["warnings"])
 
 
 def test_vision_max_image_edge_downscales_preserving_aspect_ratio(tmp_path, monkeypatch):

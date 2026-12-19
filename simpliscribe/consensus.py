@@ -43,6 +43,11 @@ DIFFABLE_FIELDS = ("name", "dosage", "frequency", "duration")
 
 _OCR_ONLY_REASON = "Detected by OCR only (not confirmed by Vision model) — verify against the original prescription."
 _VLM_ONLY_REASON = "Detected by Vision model only (missed by OCR) — verify against the original prescription."
+_UNGROUNDED_VLM_REASON = (
+    "Vision model proposed an ungrounded name not found in the reference lexicon or OCR text — "
+    "demoted to review notes."
+)
+_GROUNDED_VLM_METHODS = frozenset({"exact", "alias", "fuzzy_ocr", "fuzzy_ground", "ambiguous_fuzzy"})
 
 
 def normalize_consensus_mode(mode: str | None) -> str:
@@ -291,6 +296,30 @@ def _union_lasa_risk(primary: dict[str, Any], secondary: Mapping[str, Any]) -> N
             _append_reason(primary, str(reason))
 
 
+def _has_ocr_text_overlap(vlm_med: Mapping[str, Any], ocr_raw_text: str) -> bool:
+    norm_ocr = normalize_for_linking(str(ocr_raw_text or ""))
+    if not norm_ocr:
+        return False
+    padded_ocr = f" {norm_ocr} "
+    ocr_tokens = {tok for tok in norm_ocr.split() if len(tok) >= 4}
+    for key in ("name", "raw_extracted_name"):
+        stem = extract_brand_stem(str(vlm_med.get(key) or "")) or normalize_for_linking(str(vlm_med.get(key) or ""))
+        if not stem or len(stem.replace(" ", "")) < 4:
+            continue
+        if f" {stem} " in padded_ocr:
+            return True
+        if any(tok in ocr_tokens for tok in stem.split() if len(tok) >= 4):
+            return True
+    return False
+
+
+def _is_vlm_medication_grounded(vlm_med: Mapping[str, Any]) -> bool:
+    method = str(vlm_med.get("match_method") or "").strip().lower()
+    if method in _GROUNDED_VLM_METHODS:
+        return True
+    return bool(str(vlm_med.get("composition") or "").strip() or vlm_med.get("dataset_match"))
+
+
 def reconcile_medications(
     ocr_medications: Sequence[Mapping[str, Any]],
     vlm_medications: Sequence[Mapping[str, Any]] | None,
@@ -300,6 +329,7 @@ def reconcile_medications(
     vision_latency_ms: float = 0.0,
     existing_warnings: Sequence[str] = (),
     vision_warning: str | None = None,
+    ocr_raw_text: str = "",
 ) -> dict[str, Any]:
     """Fuse grounded Path A (PaddleOCR) and Path B (Document-VLM) medication records."""
     resolved_mode = normalize_consensus_mode(mode)
@@ -334,6 +364,8 @@ def reconcile_medications(
                 "conflict_count": 0,
                 "ocr_only_count": len(reconciled) if resolved_mode != "ocr_only" else 0,
                 "vlm_only_count": 0,
+                "suppressed_vlm_ungrounded_count": 0,
+                "suppressed_vlm_ungrounded": [],
                 "vision_latency_ms": round(float(vision_latency_ms or 0.0), 2),
             },
         }
@@ -366,6 +398,7 @@ def reconcile_medications(
     conflict_count = 0
     ocr_only_count = 0
     vlm_only_count = 0
+    suppressed_vlm_ungrounded: list[dict[str, str]] = []
     reconciled_records: list[dict[str, Any]] = []
     fallback_compositions = []
 
@@ -409,8 +442,25 @@ def reconcile_medications(
     for v_idx, vlm_med in enumerate(vlm_items):
         if v_idx in used_vlm:
             continue
-        vlm_only_count += 1
         comp_hint = str(vlm_med.pop("_entry_composition", "") or "")
+        if not _is_vlm_medication_grounded(vlm_med) and not _has_ocr_text_overlap(vlm_med, ocr_raw_text):
+            display_name = str(vlm_med.get("name") or vlm_med.get("raw_extracted_name") or "").strip() or "Unknown"
+            suppressed_vlm_ungrounded.append({
+                "name": display_name,
+                "raw_extracted_name": str(vlm_med.get("raw_extracted_name") or display_name).strip(),
+                "dosage": str(vlm_med.get("dosage") or "N/A").strip() or "N/A",
+                "frequency": str(vlm_med.get("frequency") or "Refer to prescription").strip() or "Refer to prescription",
+                "duration": str(vlm_med.get("duration") or "N/A").strip() or "N/A",
+                "reason": _UNGROUNDED_VLM_REASON,
+            })
+            note = (
+                f"Unverified Vision-only hint withheld from medication list: '{display_name}' "
+                "(not found in reference lexicon or OCR text) — verify against the original prescription."
+            )
+            if note not in warnings:
+                warnings.append(note)
+            continue
+        vlm_only_count += 1
         vlm_med["consensus_status"] = "vlm_only"
         vlm_med["consensus_diff"] = {}
         vlm_med["consensus_sources"] = ["vlm"]
@@ -435,6 +485,8 @@ def reconcile_medications(
             "conflict_count": conflict_count,
             "ocr_only_count": ocr_only_count,
             "vlm_only_count": vlm_only_count,
+            "suppressed_vlm_ungrounded_count": len(suppressed_vlm_ungrounded),
+            "suppressed_vlm_ungrounded": suppressed_vlm_ungrounded,
             "vision_latency_ms": round(float(vision_latency_ms or 0.0), 2),
         },
     }
@@ -483,6 +535,7 @@ def run_consensus_pipeline(
         vision_latency_ms=vision_res.latency_ms,
         existing_warnings=existing_warnings,
         vision_warning=vision_res.warning,
+        ocr_raw_text=raw_text,
     )
 
     pipeline = dict(ocr_pipeline)

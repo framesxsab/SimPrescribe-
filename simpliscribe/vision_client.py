@@ -155,6 +155,7 @@ def build_vision_request_payload(data_uris: str | Sequence[str], model: str) -> 
 
     payload: dict[str, Any] = {
         "temperature": 0.0,
+        "seed": 0,
         "max_tokens": 1024,
         "response_format": {"type": "json_object"},
         "messages": [
