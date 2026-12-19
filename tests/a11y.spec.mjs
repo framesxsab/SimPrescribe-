@@ -73,7 +73,7 @@ for (const [name, path] of routes) {
       await expect.poll(async () => sourceImg.evaluate((el) => el.complete && el.naturalWidth > 0)).toBe(true);
 
       const medBoxes = page.locator(".bbox-med-box");
-      const expectedBoxCount = name === "review" ? 2 : 1;
+      const expectedBoxCount = name === "review" ? 3 : 1;
       await expect(medBoxes).toHaveCount(expectedBoxCount);
 
       // Box-to-card/row highlight sync via click and keyboard Enter.
@@ -106,6 +106,17 @@ for (const [name, path] of routes) {
         await expect(
           page.locator('fieldset[data-medication-index="1"] input[data-field="dosage"]'),
         ).toHaveValue("20 mg");
+
+        // Ambiguous fuzzy match badge & candidate chips are visible before axe runs.
+        await expect(medBoxes.nth(2)).toHaveClass(/bbox-state-warning/);
+        await expect(page.locator('tr[data-med-index="2"] .ambiguous-badge')).toHaveText("Ambiguous match");
+        await expect(page.locator('[data-candidate-panel="2"]')).toBeVisible();
+        await expect(
+          page.locator('button[data-candidate-apply][data-med-index="2"][data-value="Broden 250mg Tablet"]'),
+        ).toBeVisible();
+        await expect(
+          page.locator('button[data-candidate-apply][data-med-index="2"][data-value="Brodin Syrup"]'),
+        ).toBeVisible();
       }
 
       // Zoom & Toggle All OCR Lines controls.
@@ -152,5 +163,35 @@ for (const [name, path] of routes) {
     console.log(JSON.stringify(results.violations.map(({ id, impact, nodes }) => ({ id, impact, targets: nodes.map((node) => node.target) }))));
     const targetViolations = results.violations.filter((violation) => Object.hasOwn(counts, violation.impact));
     expect(targetViolations, JSON.stringify(targetViolations, null, 2)).toEqual([]);
+
+    if (name === "review") {
+      // Exercise 1-click ambiguous_fuzzy candidate chip resolution + live preview sync.
+      const brodenBtn = page.locator(
+        'button[data-candidate-apply][data-med-index="2"][data-value="Broden 250mg Tablet"]',
+      );
+      const previewPromise = page.waitForResponse(
+        (resp) =>
+          resp.url().endsWith(`/api/analyses/${process.env.A11Y_REVIEW_ID}/preview-review`) &&
+          resp.request().method() === "POST",
+        { timeout: 15_000 },
+      );
+      await brodenBtn.click();
+      await expect(
+        page.locator('fieldset[data-medication-index="2"] input[data-field="name"]'),
+      ).toHaveValue("Broden 250mg Tablet");
+      const previewResp = await previewPromise;
+      expect(previewResp.status()).toBe(200);
+      const previewJson = await previewResp.json();
+      expect(previewJson.medications[2].match_method).toBe("exact");
+      expect(previewJson.medications[2].raw_extracted_name).toBe("Brodn");
+      expect(previewJson.medications[2].candidate_suggestions).toBeUndefined();
+
+      await expect(page.locator('tr[data-med-index="2"] [data-live-name]')).toHaveText("Broden 250mg Tablet");
+      await expect(page.locator('tr[data-med-index="2"] [data-live-composition]')).toContainText("Ciprofloxacin");
+      await expect(page.locator('tr[data-med-index="2"] .ambiguous-badge')).toHaveCount(0);
+      await expect(page.locator('[data-candidate-panel="2"] [data-candidate-status]')).toContainText(
+        "Applied candidate: Broden 250mg Tablet — exact match verified",
+      );
+    }
   });
 }

@@ -60,6 +60,88 @@
     return fallback;
   }
 
+  function initCandidateSelection(root) {
+    const scope = root || document;
+    scope.querySelectorAll("[data-candidate-apply]").forEach((button) => {
+      if (button.dataset.candidateBound === "true") return;
+      button.dataset.candidateBound = "true";
+      button.addEventListener("click", () => {
+        const medIndex = button.dataset.medIndex;
+        const nextValue = button.dataset.value != null ? button.dataset.value : "";
+        const fieldset = document.querySelector(`fieldset[data-medication-index="${medIndex}"]`);
+        if (!fieldset) return;
+        const panel = fieldset.querySelector(`[data-candidate-panel="${medIndex}"]`);
+        if (panel) {
+          panel.dataset.lastPicked = nextValue;
+        }
+        const input = fieldset.querySelector('input[data-field="name"]');
+        if (input) {
+          input.value = nextValue;
+          input.classList.add("consensus-resolved-input");
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        fieldset
+          .querySelectorAll("[data-candidate-apply]")
+          .forEach((peer) => {
+            const active = peer === button;
+            peer.setAttribute("aria-pressed", active ? "true" : "false");
+            peer.classList.toggle("is-selected", active);
+          });
+        const statusNode = fieldset.querySelector("[data-candidate-status]");
+        if (statusNode) {
+          statusNode.textContent = `Applied candidate: ${nextValue}. Verifying…`;
+        }
+      });
+    });
+  }
+
+  function buildCandidateChip(medIndex, medNumber, cand, selectedValue) {
+    const candName = String((cand && (cand.name || cand.stem)) || "").trim();
+    if (!candName) return null;
+    const comp = cand && cand.composition ? String(cand.composition).trim() : "";
+    const hasScore = cand && cand.score != null && Number.isFinite(Number(cand.score));
+    const scorePct = hasScore ? `${Math.round(Number(cand.score) * 100)}%` : "";
+    const isSelected = Boolean(
+      selectedValue && candName.toLowerCase() === String(selectedValue).trim().toLowerCase(),
+    );
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = isSelected ? "candidate-chip is-selected" : "candidate-chip";
+    btn.dataset.candidateApply = "true";
+    btn.dataset.medIndex = String(medIndex);
+    btn.dataset.value = candName;
+    if (hasScore) btn.dataset.score = String(cand.score);
+    btn.setAttribute("aria-pressed", isSelected ? "true" : "false");
+    btn.setAttribute(
+      "aria-label",
+      `Use candidate ${candName}${comp ? ` (${comp})` : ""} for Medication ${medNumber}`,
+    );
+
+    const main = document.createElement("span");
+    main.className = "candidate-chip-main";
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "candidate-chip-name";
+    nameSpan.textContent = candName;
+    main.appendChild(nameSpan);
+    if (scorePct) {
+      const scoreSpan = document.createElement("span");
+      scoreSpan.className = "candidate-chip-score";
+      scoreSpan.textContent = scorePct;
+      main.appendChild(scoreSpan);
+    }
+    btn.appendChild(main);
+
+    if (comp) {
+      const compSpan = document.createElement("span");
+      compSpan.className = "candidate-chip-comp";
+      compSpan.textContent = comp;
+      btn.appendChild(compSpan);
+    }
+    return btn;
+  }
+
   function initConsensusResolution(root) {
     const scope = root || document;
     scope.querySelectorAll("[data-consensus-apply]").forEach((button) => {
@@ -212,6 +294,43 @@
         const needsReview = row.querySelector("[data-live-needs-review]");
         if (needsReview) needsReview.hidden = !med.requires_review;
 
+        const ocrSourceHost = row.querySelector("[data-live-ocr-source]");
+        if (ocrSourceHost) {
+          ocrSourceHost.replaceChildren();
+          const rawName = med.raw_extracted_name ? String(med.raw_extracted_name).trim() : "";
+          const showOcrText =
+            rawName &&
+            ["fuzzy_ocr", "fuzzy_ground", "ambiguous_fuzzy"].includes(String(med.match_method || "")) &&
+            rawName !== String(med.name || "").trim();
+          if (showOcrText) {
+            const note = document.createElement("div");
+            note.className = "mt-1 text-[10px] text-slate-600";
+            note.textContent = `OCR text: ${rawName}`;
+            ocrSourceHost.appendChild(note);
+          }
+        }
+
+        const matchBadgeHost = row.querySelector("[data-live-match-badge]");
+        if (matchBadgeHost) {
+          matchBadgeHost.replaceChildren();
+          if (med.match_method === "ambiguous_fuzzy") {
+            const pill = document.createElement("div");
+            pill.className = "ambiguous-badge";
+            pill.textContent = "Ambiguous match";
+            matchBadgeHost.appendChild(pill);
+            const cands = Array.isArray(med.candidate_suggestions) ? med.candidate_suggestions.slice(0, 3) : [];
+            const labels = cands
+              .map((c) => String((c && (c.name || c.stem)) || "").trim())
+              .filter(Boolean);
+            if (labels.length) {
+              const hint = document.createElement("div");
+              hint.className = "ambiguous-candidates-hint";
+              hint.textContent = `Candidates: ${labels.join(", ")}`;
+              matchBadgeHost.appendChild(hint);
+            }
+          }
+        }
+
         const lasaHost = row.querySelector("[data-live-lasa]");
         if (lasaHost) {
           lasaHost.replaceChildren();
@@ -276,6 +395,72 @@
           preview.appendChild(flagEl);
         });
       }
+
+      const candPanel = document.querySelector(`[data-candidate-panel="${idx}"]`);
+      if (candPanel) {
+        const titleEl = candPanel.querySelector("[data-candidate-title]");
+        const metaEl = candPanel.querySelector("[data-candidate-meta]");
+        const listEl = candPanel.querySelector("[data-candidate-list]");
+        const statusEl = candPanel.querySelector("[data-candidate-status]");
+        const medNumber = candPanel.dataset.medNumber || String(idx + 1);
+        const suggestions = Array.isArray(med.candidate_suggestions)
+          ? med.candidate_suggestions.filter((c) => c && (c.name || c.stem))
+          : [];
+        const isAmbiguous = med.match_method === "ambiguous_fuzzy" && suggestions.length > 0;
+        const lastPicked = (candPanel.dataset.lastPicked || "").trim();
+        const currentName = String(med.name || "").trim();
+
+        if (isAmbiguous) {
+          candPanel.hidden = false;
+          candPanel.classList.remove("is-resolved");
+          if (titleEl) titleEl.hidden = false;
+          if (metaEl) {
+            const rawName = med.raw_extracted_name ? String(med.raw_extracted_name).trim() : "";
+            const showMeta = Boolean(rawName && rawName !== currentName);
+            metaEl.hidden = !showMeta;
+            metaEl.textContent = showMeta ? `OCR read: ${rawName}` : "";
+          }
+          if (listEl) {
+            listEl.replaceChildren();
+            suggestions.forEach((cand) => {
+              const chip = buildCandidateChip(idx, medNumber, cand, lastPicked);
+              if (chip) listEl.appendChild(chip);
+            });
+            initCandidateSelection(listEl);
+          }
+          if (statusEl && (!lastPicked || lastPicked.toLowerCase() !== currentName.toLowerCase())) {
+            statusEl.textContent = "";
+          }
+        } else if (lastPicked && lastPicked.toLowerCase() === currentName.toLowerCase()) {
+          candPanel.hidden = false;
+          candPanel.classList.add("is-resolved");
+          if (titleEl) titleEl.hidden = true;
+          if (metaEl) {
+            metaEl.hidden = true;
+            metaEl.textContent = "";
+          }
+          if (listEl) listEl.replaceChildren();
+          if (statusEl) {
+            const methodNote = med.match_method === "exact"
+              ? " — exact match verified"
+              : med.match_method && med.match_method !== "unmatched"
+                ? ` — ${med.match_method.replace(/_/g, " ")}`
+                : "";
+            statusEl.textContent = `Applied candidate: ${currentName}${methodNote}. Ready to save.`;
+          }
+        } else {
+          candPanel.hidden = true;
+          candPanel.classList.remove("is-resolved");
+          delete candPanel.dataset.lastPicked;
+          if (titleEl) titleEl.hidden = true;
+          if (metaEl) {
+            metaEl.hidden = true;
+            metaEl.textContent = "";
+          }
+          if (listEl) listEl.replaceChildren();
+          if (statusEl) statusEl.textContent = "";
+        }
+      }
     });
 
     document.dispatchEvent(new CustomEvent("simpliscribe:review-preview", { detail: payload }));
@@ -328,6 +513,24 @@
     }
 
     container.querySelectorAll("input[data-field]").forEach((input) => {
+      if (input.dataset.field === "name") {
+        input.addEventListener("input", () => {
+          const fieldset = input.closest("fieldset[data-medication-index]");
+          if (!fieldset) return;
+          const medIdx = fieldset.dataset.medicationIndex;
+          const candPanel = fieldset.querySelector(`[data-candidate-panel="${medIdx}"]`);
+          if (
+            candPanel &&
+            candPanel.dataset.lastPicked &&
+            candPanel.dataset.lastPicked.trim().toLowerCase() !== input.value.trim().toLowerCase()
+          ) {
+            delete candPanel.dataset.lastPicked;
+            candPanel.classList.remove("is-resolved");
+            const statusEl = candPanel.querySelector("[data-candidate-status]");
+            if (statusEl) statusEl.textContent = "";
+          }
+        });
+      }
       input.addEventListener("input", schedulePreview);
       input.addEventListener("change", schedulePreview);
     });
@@ -336,6 +539,7 @@
   if (typeof document !== "undefined") {
     const initAll = () => {
       initConsensusResolution(document);
+      initCandidateSelection(document);
       initLiveReviewPreview(document);
     };
     if (document.readyState === "loading") {
@@ -354,6 +558,7 @@
     showBanner,
     errorMessage,
     initConsensusResolution,
+    initCandidateSelection,
     applyLiveReviewResult,
     initLiveReviewPreview,
   };

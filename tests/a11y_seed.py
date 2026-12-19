@@ -20,6 +20,7 @@ def _render_a11y_scan_png() -> bytes:
     draw.text((60, 40), "SYNTHETIC A11Y CLINIC | RX", fill=(15, 23, 42), font=font)
     draw.text((60, 120), "1. Tab Paracetamol 500 mg OD x 3 days", fill=(15, 23, 42), font=font)
     draw.text((60, 210), "2. Tab Lasix 40 mg OD x 7 days", fill=(15, 23, 42), font=font)
+    draw.text((60, 300), "3. Tab Brodn 250 mg BD x 5 days", fill=(15, 23, 42), font=font)
     buf = BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()
@@ -56,6 +57,14 @@ def seed_accessibility_fixture() -> dict[str, str]:
             "confidence": 0.94,
             "bbox": [0.0667, 0.4038, 0.5889, 0.4808],
             "polygon": [[0.0667, 0.4038], [0.5889, 0.4038], [0.5889, 0.4808], [0.0667, 0.4808]],
+            "page_index": 0,
+        },
+        {
+            "line_index": 3,
+            "text": "3. Tab Brodn 250 mg BD x 5 days",
+            "confidence": 0.76,
+            "bbox": [0.0667, 0.5769, 0.6222, 0.6538],
+            "polygon": [[0.0667, 0.5769], [0.6222, 0.5769], [0.6222, 0.6538], [0.0667, 0.6538]],
             "page_index": 0,
         },
     ]
@@ -99,6 +108,42 @@ def seed_accessibility_fixture() -> dict[str, str]:
         "consensus_diff": {"dosage": {"ocr": "40 mg", "vlm": "20 mg"}},
         "consensus_sources": ["ocr", "vlm"],
     }
+    ambiguous_medication = {
+        "name": "Brodn",
+        "raw_extracted_name": "Brodn",
+        "type": "Tablet",
+        "dosage": "250 mg",
+        "frequency": "Twice daily",
+        "duration": "5 days",
+        "match_method": "ambiguous_fuzzy",
+        "match_score": 0.94,
+        "requires_review": True,
+        "lasa_risk": False,
+        "candidate_suggestions": [
+            {
+                "name": "Broden 250mg Tablet",
+                "stem": "broden",
+                "composition": "Ciprofloxacin (250mg)",
+                "score": 0.94,
+            },
+            {
+                "name": "Brodin Syrup",
+                "stem": "brodin",
+                "composition": "Bromhexine (8mg/10ml) + Guaifenesin (100mg/10ml)",
+                "score": 0.94,
+            },
+        ],
+        "review_reasons": [
+            "Ambiguous medicine name — multiple close candidates found; verify against the original prescription (candidates: Broden 250mg Tablet, Brodin Syrup).",
+        ],
+        "dosing_flags": [],
+        "source_line_indices": [3],
+        "source_bboxes": [ocr_lines[3]["bbox"]],
+        "ocr_line_confidence": 0.76,
+        "consensus_status": "ocr_only",
+        "consensus_diff": {},
+        "consensus_sources": ["ocr"],
+    }
     analysis_ids: dict[str, str] = {}
     records = {
         "processing": {
@@ -114,8 +159,8 @@ def seed_accessibility_fixture() -> dict[str, str]:
             "ocr_lines": ocr_lines,
             "image_width": 900,
             "image_height": 520,
-            "medications": [medication, lasa_medication],
-            "original_medications": [medication, lasa_medication],
+            "medications": [medication, lasa_medication, ambiguous_medication],
+            "original_medications": [medication, lasa_medication, ambiguous_medication],
             "pipeline": {
                 "requested_provider": "fallback",
                 "used_provider": "fallback",
@@ -125,7 +170,7 @@ def seed_accessibility_fixture() -> dict[str, str]:
                     "vision_used": True,
                     "agreed_count": 1,
                     "conflict_count": 1,
-                    "ocr_only_count": 0,
+                    "ocr_only_count": 1,
                     "vlm_only_count": 0,
                     "vision_latency_ms": 120.0,
                 },
