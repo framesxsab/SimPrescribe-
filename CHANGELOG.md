@@ -4,6 +4,27 @@ This changelog records user-visible release changes. Dates use ISO 8601.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-19
+
+### Added
+
+- **Real-Handwriting VLM Comparison Harness (`scripts/eval_handwriting_vlm.py`, `tests/test_eval_handwriting_vlm.py`):** Side-by-side local evaluation runner comparing `ocr_only`, `vlm_fallback`, and `dual_consensus` across real prescription scans with disagreement reporting and JSON snapshots.
+- **M7 LASA-Safe Cursive Fuzzy Grounding (`simpliscribe/entity_linker.py`, `simpliscribe/inference.py`):** Stage 5 orthographic + phonetic fuzzy grounding for out-of-lexicon near-misses with non-space length guards (`>= 4` chars, blocking short tokens like `"M &FI"` → `M Fix`), strict score margins (`>= 0.03`), curated LASA confusion-pair blocks (`0.08` margin), `ambiguous_fuzzy` candidate suggestions on ties, raw extracted name preservation, and mandatory `requires_review=True`.
+- **Vision Downscale Guard & Parser Telemetry (`simpliscribe/vision_client.py`, `simpliscribe/config.py`, `.env.example`):** Added `VISION_MAX_IMAGE_EDGE=1280` aspect-preserving resize before base64 encoding, `<think>` tag stripping, `skipped_unnamed_count` telemetry, and numbered dosage-form prefix junk filtering (`1.Tab`).
+- **Deterministic VLM Decoding & Ungrounded `vlm_only` Precision Gate (`simpliscribe/vision_client.py`, `simpliscribe/consensus.py`):** Added `"seed": 0` alongside `"temperature": 0.0` for repeatable Vision-LLM calls, and withheld completely ungrounded `vlm_only` rows (zero lexicon hit and zero OCR token overlap) from top-level `medications` into `consensus["suppressed_vlm_ungrounded"]`, `consensus["suppressed_vlm_ungrounded_count"]`, and review warnings.
+
+### Changed
+
+- **OCR↔VLM Fuzzy Deduplication (`simpliscribe/consensus.py`):** Upgraded `_alignment_score()` with Jaro-Winkler similarity, token overlap, and positional proximity to merge OCR/VLM near-misses into a single `conflict` row without merging LASA pairs or distinct exact-matched salts.
+- **Two-Pass Name-First Eval Alignment (`simpliscribe/benchmark.py`, `scripts/eval_handwriting_vlm.py`):** Switched `score_case()` to name-first two-pass matching to eliminate false `rescued`/`dropped` artifacts.
+
+### Verified Metrics (`RxHandBD` 15-sheet, `qwen3-vl:4b-instruct`, `baseline → m7 → m7-precision`)
+
+- `ocr_only` F1: `0.1067 → 0.3544 → 0.3544` (Prec `0.5385`, Rec `0.2642`, Halluc `0.8182 → 0.4615`)
+- `vlm_fallback` F1: `0.1856 → 0.3469 → 0.3617` (Prec `0.4146`, Rec `0.3208`, `unmatched_vlm_only`: `4 → 0`)
+- `dual_consensus` F1: `0.1923 → 0.3396 → 0.3564` (Prec `0.3750`, Rec `0.3396`, `unmatched_vlm_only`: `5 → 0`)
+- Golden (`10/10`) and hard-text (`35/35`) benchmarks held at `F1=1.0000`, `unreadable_rejection=1.0000`; `pytest -q` `225 passed, 2 deselected`.
+
 ## [0.3.0] - 2026-12-16
 
 ### Added
