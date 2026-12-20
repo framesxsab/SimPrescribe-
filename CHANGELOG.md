@@ -4,6 +4,23 @@ This changelog records user-visible release changes. Dates use ISO 8601.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-20
+
+### Added
+
+- **Confirmation-gated Patient-Ready Schedule export (`simpliscribe/reporting.py`, `simpliscribe/web.py`, `simpliscribe/main.py`, `templates/print_patient.html`):** Extended `GET /api/analyses/{id}/report.pdf` (and `/api/report/{id}`) with `?mode=review|patient` and `?inline=1`, added standalone A4 printable preview `GET /details/{id}/print`, and enforced `409 CONFIRMATION_REQUIRED` for unconfirmed or rejected prescriptions. Patient handouts strictly exclude raw OCR text, confidence %, provider names, consensus diffs, withheld VLM reads, dataset names, substitutes, and prior review states — PR #25.
+- **ReportLab PDF overhaul (`simpliscribe/reporting.py`):** Exact `182 mm` alignment via `BaseDocTemplate` with zero frame padding and single-cell `Table` callouts, cohesive clinical teal palette (`#0f766e`), crisp square `_BrandMark` logo, `_NumberedCanvas` (`Page X of Y` footers), `repeatRows=1`, height-safe `KeepTogether`, and review-trace enrichment (`prescription_state`, `reviewed_at`, `reviewed_by`, `suppressed_vlm_ungrounded_count`) — PR #25.
+
+### Fixed
+
+- **PDF formatting & glyph defects:** Fixed literal `Duration &amp; Total Units` double-escape, non-WinAnsi tofu glyphs (`₹` → `Rs. `, `✓` → `[ok]`, `→` → `->`), overlapping amber callouts, `safe_text(0)`, and `ocr_confidence` formatting (`87%` vs `8700%`).
+- **37s → instant print/export latency:** Removed unused `hydrate_medication_references()` calls on patient-only routes (`/details/{id}/print` and `?mode=patient`) and offloaded PDF generation via `asyncio.to_thread(...)`.
+- **Sticky-header overlap & cross-page UI polish (`static/workspace.css`, `static/workspace.js`, `templates/*.html`):** Added `:root` design tokens, `scroll-padding-top`, dynamic `--header-h` sync (`ResizeObserver`), aligned `nav_max_width` containers, de-cluttered `details.html` (unified `.metadata-strip`, compact `.safety-strip`, single-row `.bbox-toolbar`, fluid 3-column grid, live-unlocking **Patient Schedule** button + **Review PDF**), fixed broken icons/styles on `processing.html`, unified `login.html`, resolved `dashboard.html` corner-radius mismatch and PDF preview overlap, and tightened `history.html` card headers.
+
+### Verified
+
+- **Quality gates:** All 5 CI gates + `GitGuardian Security Checks` green on PR #25, `238` passing pytest checks (`tests/test_patient_export.py` using runtime `secrets.token_hex(16)`), `6/6` Playwright axe-core routes (`0` critical/serious/moderate violations, plus `0` on `/details/{id}/print`), and passing Chromium RapidOCR E2E.
+
 ## [0.5.0] - 2026-12-20
 
 ### Added
