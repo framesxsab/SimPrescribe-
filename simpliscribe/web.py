@@ -482,15 +482,72 @@ async def retry_processing(request: Request, analysis_id: str, *, allow_uploaded
         return JSONResponse(status_code=503, content={"analysis_id": analysis_id, "error_code": record["error_code"]})
 
 
-def _validate_medication_edits(analysis: Mapping[str, Any], medications: Any) -> list[dict[str, Any]]:
+def _build_restored_vlm_base_row(item: Mapping[str, Any]) -> dict[str, Any]:
+    raw_name = str(item.get("raw_extracted_name") or item.get("name") or "").strip() or "Unknown medication"
+    display_name = str(item.get("name") or raw_name).strip() or raw_name
+    return {
+        "name": display_name,
+        "raw_extracted_name": raw_name,
+        "type": str(item.get("type") or "Medication").strip() or "Medication",
+        "dosage": str(item.get("dosage") or "N/A").strip() or "N/A",
+        "frequency": str(item.get("frequency") or "Refer to prescription").strip() or "Refer to prescription",
+        "duration": str(item.get("duration") or "N/A").strip() or "N/A",
+        "consensus_status": "vlm_only",
+        "consensus_diff": {},
+        "consensus_sources": ["vlm"],
+        "restored_from_suppressed_vlm": True,
+        "requires_review": True,
+        "review_reasons": [
+            str(
+                item.get("reason")
+                or "Restored from withheld Vision-only read — verify against the original prescription."
+            )
+        ],
+    }
+
+
+def _resolve_review_medications_and_edits(
+    analysis: Mapping[str, Any],
+    medications: Any,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[int]]:
     if not isinstance(medications, list) or len(medications) > 50:
         raise HTTPException(status_code=400, detail="Invalid medications payload.")
-    existing = analysis.get("medications") or []
-    validated: list[dict[str, Any]] = []
+    existing = list(analysis.get("medications") or [])
+    consensus_meta = (analysis.get("pipeline") or {}).get("consensus") or {}
+    suppressed = list(consensus_meta.get("suppressed_vlm_ungrounded") or [])
+
+    base_medications = deepcopy(existing)
+    validated_edits: list[dict[str, Any]] = []
+    restored_indices: set[int] = set()
+
     for index, correction in enumerate(medications):
-        if not isinstance(correction, dict) or index >= len(existing):
+        if not isinstance(correction, dict):
             raise HTTPException(status_code=400, detail="Invalid medication correction.")
-        validated.append(correction)
+        if index < len(existing):
+            validated_edits.append(correction)
+            continue
+
+        raw_vlm_idx = correction.get("restored_vlm_index")
+        if (
+            not isinstance(raw_vlm_idx, int)
+            or isinstance(raw_vlm_idx, bool)
+            or raw_vlm_idx < 0
+            or raw_vlm_idx >= len(suppressed)
+            or raw_vlm_idx in restored_indices
+        ):
+            raise HTTPException(status_code=400, detail="Invalid medication correction.")
+        item = suppressed[raw_vlm_idx]
+        if not isinstance(item, Mapping):
+            raise HTTPException(status_code=400, detail="Invalid medication correction.")
+        base_medications.append(_build_restored_vlm_base_row(item))
+        restored_indices.add(raw_vlm_idx)
+        validated_edits.append(correction)
+
+    return base_medications, validated_edits, restored_indices
+
+
+def _validate_medication_edits(analysis: Mapping[str, Any], medications: Any) -> list[dict[str, Any]]:
+    _base, validated, _restored = _resolve_review_medications_and_edits(analysis, medications)
     return validated
 
 
@@ -504,9 +561,9 @@ async def preview_review_analysis(request: Request, analysis_id: str, payload: d
     raw_medications = payload.get("medications")
     if raw_medications is None:
         raise HTTPException(status_code=400, detail="Medications payload is required.")
-    validated = _validate_medication_edits(analysis, raw_medications)
+    base_medications, validated, _restored = _resolve_review_medications_and_edits(analysis, raw_medications)
     reevaluated = await asyncio.to_thread(
-        reevaluate_medications, analysis.get("medications") or [], validated
+        reevaluate_medications, base_medications, validated
     )
     return {
         "analysis_id": analysis_id,
@@ -537,17 +594,44 @@ async def review_analysis(request: Request, analysis_id: str, payload: dict[str,
         "medications": deepcopy(analysis.get("medications") or []),
     })
     medications = payload.get("medications")
+    base_medications = list(analysis.get("medications") or [])
     validated_edits: list[dict[str, Any]] | None = None
+    restored_indices: set[int] = set()
     if medications is not None:
-        validated_edits = _validate_medication_edits(analysis, medications)
+        base_medications, validated_edits, restored_indices = _resolve_review_medications_and_edits(
+            analysis, medications
+        )
     reevaluated = await asyncio.to_thread(
-        reevaluate_medications, analysis.get("medications") or [], validated_edits
+        reevaluate_medications, base_medications, validated_edits
     )
     analysis["medications"] = reevaluated["medications"]
     analysis["duplicate_salts"] = reevaluated["duplicate_salts"]
     analysis["duplicate_salt_warnings"] = reevaluated["duplicate_salt_warnings"]
     pipeline = dict(analysis.get("pipeline") or {})
     pipeline["human_review_required"] = True
+    if restored_indices and isinstance(pipeline.get("consensus"), dict):
+        consensus_meta = dict(pipeline["consensus"])
+        suppressed = list(consensus_meta.get("suppressed_vlm_ungrounded") or [])
+        restored_names = {
+            str(suppressed[i].get("name") or "").strip()
+            for i in restored_indices
+            if i < len(suppressed) and isinstance(suppressed[i], Mapping)
+        }
+        remaining = [item for idx, item in enumerate(suppressed) if idx not in restored_indices]
+        consensus_meta["suppressed_vlm_ungrounded"] = remaining
+        consensus_meta["suppressed_vlm_ungrounded_count"] = len(remaining)
+        consensus_meta["vlm_only_count"] = int(consensus_meta.get("vlm_only_count") or 0) + len(restored_indices)
+        pipeline["consensus"] = consensus_meta
+        if restored_names and isinstance(pipeline.get("warnings"), list):
+            pipeline["warnings"] = [
+                w
+                for w in pipeline["warnings"]
+                if not (
+                    isinstance(w, str)
+                    and w.startswith("Unverified Vision-only hint withheld from medication list:")
+                    and any(f"'{name}'" in w for name in restored_names if name)
+                )
+            ]
     if reevaluated["duplicate_salts"]:
         pipeline["duplicate_salts"] = reevaluated["duplicate_salts"]
     else:
@@ -573,6 +657,7 @@ async def review_analysis(request: Request, analysis_id: str, payload: dict[str,
         status=status,
         review_version=len(review_versions),
     )
+    consensus_out = (analysis.get("pipeline") or {}).get("consensus") or {}
     return {
         "analysis_id": analysis_id,
         "review_status": status,
@@ -581,6 +666,8 @@ async def review_analysis(request: Request, analysis_id: str, payload: dict[str,
         "medications": analysis["medications"],
         "duplicate_salts": analysis["duplicate_salts"],
         "duplicate_salt_warnings": analysis["duplicate_salt_warnings"],
+        "suppressed_vlm_ungrounded": list(consensus_out.get("suppressed_vlm_ungrounded") or []),
+        "suppressed_vlm_ungrounded_count": int(consensus_out.get("suppressed_vlm_ungrounded_count") or 0),
     }
 
 

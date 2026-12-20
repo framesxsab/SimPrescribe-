@@ -537,3 +537,178 @@ def test_ambiguous_fuzzy_candidate_chips_ssr_preview_and_resolve():
         assert '<div class="ambiguous-badge">Ambiguous match</div>' not in reloaded.text
     finally:
         save_history(original_history)
+
+
+def test_suppressed_vlm_panel_ssr_preview_restore_and_reject_invalid_append():
+    original_history = load_history()
+    analysis_id = "v05-suppressed-vlm-restore"
+    try:
+        base_med = {
+            "name": "Azithral",
+            "raw_extracted_name": "Azithral",
+            "type": "Tablet",
+            "dosage": "500 mg",
+            "frequency": "Once daily",
+            "duration": "3 days",
+            "match_method": "exact",
+            "match_score": 1.0,
+            "requires_review": False,
+            "lasa_risk": False,
+            "dosing_flags": [],
+            "consensus_status": "ocr_only",
+            "consensus_diff": {},
+            "consensus_sources": ["ocr"],
+        }
+        withheld_item = {
+            "name": "Novacurex",
+            "raw_extracted_name": "Novacurex",
+            "type": "Tablet",
+            "dosage": "50 mg",
+            "frequency": "Once daily",
+            "duration": "5 days",
+            "reason": "Unverified Vision-only hint (not found in lexicon or OCR text).",
+        }
+        withheld_warning = (
+            "Unverified Vision-only hint withheld from medication list: 'Novacurex' "
+            "(not found in reference lexicon or OCR text) — verify against the original prescription."
+        )
+        append_history(
+            {
+                "id": analysis_id,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "filename": "withheld-vlm-rx.png",
+                "prescription_state": "review_required",
+                "processing_stage": "review_ready",
+                "review_status": "needs_review",
+                "raw_text": "1. Tab Azithral 500 mg OD x 3 days",
+                "medications": [base_med],
+                "pipeline": {
+                    "human_review_required": True,
+                    "warnings": [withheld_warning],
+                    "consensus": {
+                        "mode": "dual_consensus",
+                        "vision_used": True,
+                        "agreed_count": 0,
+                        "conflict_count": 0,
+                        "ocr_only_count": 1,
+                        "vlm_only_count": 0,
+                        "suppressed_vlm_ungrounded_count": 1,
+                        "suppressed_vlm_ungrounded": [withheld_item],
+                        "vision_latency_ms": 140.0,
+                    },
+                },
+            },
+            owner_id="local",
+        )
+
+        # 1. SSR renders collapsed disclosure in review drawer while excluding withheld item from active table.
+        page_resp = client.get(f"/details/{analysis_id}")
+        assert page_resp.status_code == 200
+        html = page_resp.text
+        assert 'id="withheld-vlm-panel"' in html
+        assert "Withheld Vision-only reads (1)" in html
+        assert "Ungrounded · Not in lexicon" in html
+        assert 'data-withheld-vlm-add="true"' in html
+        assert "Add to review" in html
+        assert "1 medication identified" in html
+        table_section = html.split("data-med-table-body", 1)[1].split("</tbody>", 1)[0]
+        assert "Azithral" in table_section
+        assert "Novacurex" not in table_section
+
+        csrf = csrf_for(client)
+
+        # 2. Invalid/unmarked/out-of-range/duplicate append requests are rejected with 400.
+        base_edit = {"name": "Azithral", "type": "Tablet", "dosage": "500 mg", "frequency": "Once daily", "duration": "3 days"}
+        for bad_extra in (
+            {"name": "ArbitraryMed", "type": "Tablet"},
+            {"name": "Novacurex", "restored_vlm_index": 5},
+            {"name": "Novacurex", "restored_vlm_index": True},
+        ):
+            bad_resp = client.post(
+                f"/api/analyses/{analysis_id}/preview-review",
+                headers={"X-CSRF-Token": csrf},
+                json={"medications": [base_edit, bad_extra]},
+            )
+            assert bad_resp.status_code == 400
+        dup_resp = client.post(
+            f"/api/analyses/{analysis_id}/preview-review",
+            headers={"X-CSRF-Token": csrf},
+            json={
+                "medications": [
+                    base_edit,
+                    {"name": "Novacurex", "restored_vlm_index": 0},
+                    {"name": "Novacurex", "restored_vlm_index": 0},
+                ]
+            },
+        )
+        assert dup_resp.status_code == 400
+
+        # 3. Preview restore evaluates the appended row without mutating persisted state.
+        preview_resp = client.post(
+            f"/api/analyses/{analysis_id}/preview-review",
+            headers={"X-CSRF-Token": csrf},
+            json={
+                "medications": [
+                    base_edit,
+                    {
+                        "name": "Novacurex",
+                        "type": "Tablet",
+                        "dosage": "50 mg",
+                        "frequency": "Once daily",
+                        "duration": "5 days",
+                        "restored_vlm_index": 0,
+                    },
+                ]
+            },
+        )
+        assert preview_resp.status_code == 200
+        preview_meds = preview_resp.json()["medications"]
+        assert len(preview_meds) == 2
+        assert preview_meds[1]["name"] == "Novacurex"
+        assert preview_meds[1]["consensus_status"] == "vlm_only"
+        assert preview_meds[1]["restored_from_suppressed_vlm"] is True
+        assert preview_meds[1]["requires_review"] is True
+
+        unchanged = get_analysis_record(analysis_id)
+        assert len(unchanged["medications"]) == 1
+        assert unchanged["pipeline"]["consensus"]["suppressed_vlm_ungrounded_count"] == 1
+
+        # 4. Save via PATCH /review persists restored row, clears withheld entry & stale warning, updates counts.
+        save_resp = client.patch(
+            f"/api/analyses/{analysis_id}/review",
+            headers={"X-CSRF-Token": csrf},
+            json={
+                "status": "corrected",
+                "medications": [
+                    base_edit,
+                    {
+                        "name": "Novacurex",
+                        "type": "Tablet",
+                        "dosage": "50 mg",
+                        "frequency": "Once daily",
+                        "duration": "5 days",
+                        "restored_vlm_index": 0,
+                    },
+                ],
+            },
+        )
+        assert save_resp.status_code == 200
+        save_json = save_resp.json()
+        assert save_json["suppressed_vlm_ungrounded_count"] == 0
+        assert save_json["suppressed_vlm_ungrounded"] == []
+        assert len(save_json["medications"]) == 2
+
+        saved = get_analysis_record(analysis_id)
+        assert [m["name"] for m in saved["medications"]] == ["Azithral", "Novacurex"]
+        assert saved["pipeline"]["consensus"]["suppressed_vlm_ungrounded_count"] == 0
+        assert saved["pipeline"]["consensus"]["suppressed_vlm_ungrounded"] == []
+        assert saved["pipeline"]["consensus"]["vlm_only_count"] == 1
+        assert not any("Novacurex" in w for w in saved["pipeline"].get("warnings") or [])
+
+        reloaded = client.get(f"/details/{analysis_id}")
+        assert reloaded.status_code == 200
+        assert 'id="withheld-vlm-panel"' not in reloaded.text
+        assert "Novacurex" in reloaded.text
+        assert "Restored from withheld Vision read" in reloaded.text
+    finally:
+        save_history(original_history)
