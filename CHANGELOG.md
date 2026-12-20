@@ -4,6 +4,17 @@ This changelog records user-visible release changes. Dates use ISO 8601.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-20
+
+### Added
+
+- **1-click `ambiguous_fuzzy` candidate chips (`templates/details.html`, `static/workspace.js`, `static/workspace.css`, `static/bbox_canvas.js`):** Interactive candidate chips in the live human review drawer with live `preview-review` re-evaluation, preserved `raw_extracted_name`, and `bbox-state-warning` classification — PR #23.
+- **Collapsible "Withheld Vision-only reads" disclosure (`#withheld-vlm-panel`):** DOM-safe 1-click restore, strict `restored_vlm_index` validation on `PATCH /review` (rejecting arbitrary/duplicate appends with `400`), consensus counter reconciliation, and exclusion from active alerts/exports until saved — PR #24.
+
+### Verified
+
+- **Accessibility & E2E verification:** Playwright axe-core coverage (`0` critical/serious/moderate violations across all 6 routes, including visible candidate chips and both collapsed/expanded withheld-panel states) and `227` passing pytest checks.
+
 ## [0.4.0] - 2026-12-19
 
 ### Added
