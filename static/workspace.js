@@ -295,7 +295,7 @@
 
     const medTd = document.createElement("td");
     medTd.setAttribute("data-label", "Medicine");
-    medTd.className = "px-6 py-4 align-top";
+    medTd.className = "px-4 py-3 align-top";
 
     const nameDiv = document.createElement("div");
     nameDiv.className = "font-bold text-slate-900 text-sm";
@@ -349,14 +349,14 @@
 
     const compTd = document.createElement("td");
     compTd.setAttribute("data-label", "What it contains");
-    compTd.className = "px-6 py-4 align-top text-sm text-slate-600 max-w-[180px]";
+    compTd.className = "px-4 py-3 align-top text-sm text-slate-600 max-w-[160px]";
     compTd.setAttribute("data-live-composition", "");
     compTd.textContent = med.composition || "—";
     tr.appendChild(compTd);
 
     const doseTd = document.createElement("td");
     doseTd.setAttribute("data-label", "Strength");
-    doseTd.className = "px-6 py-4 align-top whitespace-nowrap";
+    doseTd.className = "px-4 py-3 align-top whitespace-nowrap";
     const doseSpan = document.createElement("span");
     doseSpan.className = "inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs font-bold";
     doseSpan.setAttribute("data-live-dosage", "");
@@ -366,7 +366,7 @@
 
     const freqTd = document.createElement("td");
     freqTd.setAttribute("data-label", "How often");
-    freqTd.className = "px-6 py-4 align-top text-sm font-medium text-slate-800";
+    freqTd.className = "px-4 py-3 align-top text-sm font-medium text-slate-800";
     const freqWrap = document.createElement("div");
     const freqText = document.createElement("div");
     freqText.setAttribute("data-live-frequency", "");
@@ -380,7 +380,7 @@
 
     const durTd = document.createElement("td");
     durTd.setAttribute("data-label", "How long");
-    durTd.className = "px-6 py-4 align-top text-sm font-medium text-slate-800 whitespace-nowrap";
+    durTd.className = "px-4 py-3 align-top text-sm font-medium text-slate-800 whitespace-nowrap";
     const durWrap = document.createElement("div");
     const durText = document.createElement("div");
     durText.setAttribute("data-live-duration", "");
@@ -393,7 +393,8 @@
     tr.appendChild(durTd);
 
     const noteTd = document.createElement("td");
-    noteTd.className = "px-6 py-4 align-top text-xs text-slate-500 leading-relaxed max-w-[220px]";
+    noteTd.setAttribute("data-label", "Note");
+    noteTd.className = "px-4 py-3 align-top text-xs text-slate-600 leading-relaxed max-w-[200px]";
     noteTd.setAttribute("data-live-insight", "");
     noteTd.textContent = med.insight || "—";
     tr.appendChild(noteTd);
@@ -888,12 +889,72 @@
     bindReviewInputs(container);
   }
 
+  function syncHeaderHeight() {
+    if (typeof document === "undefined" || !document.documentElement) return;
+    const header = document.querySelector("header");
+    if (!header) {
+      document.documentElement.style.setProperty("--header-h", "4.25rem");
+      return;
+    }
+    const height = header.getBoundingClientRect().height;
+    if (Number.isFinite(height) && height > 0) {
+      document.documentElement.style.setProperty("--header-h", `${Math.ceil(height)}px`);
+    } else {
+      document.documentElement.style.setProperty("--header-h", "4.25rem");
+    }
+  }
+
+  function unlockPatientScheduleButton(printUrl) {
+    const control = document.getElementById("patient-schedule-btn");
+    if (!control) return null;
+    const targetUrl = String(printUrl || control.dataset.printUrl || "").trim();
+    if (!targetUrl) return control;
+
+    const hint = document.getElementById("patient-schedule-hint");
+    if (control.tagName === "A") {
+      control.href = targetUrl;
+      control.dataset.printUrl = targetUrl;
+      control.classList.remove("opacity-60");
+      control.removeAttribute("aria-disabled");
+      control.removeAttribute("aria-describedby");
+      control.removeAttribute("title");
+      if (hint) hint.hidden = true;
+      return control;
+    }
+
+    const link = document.createElement("a");
+    link.id = "patient-schedule-btn";
+    link.href = targetUrl;
+    link.dataset.printUrl = targetUrl;
+    link.className = "action-btn action-btn-primary";
+    const icon = document.createElement("span");
+    icon.className = "material-symbols-outlined text-base";
+    icon.setAttribute("aria-hidden", "true");
+    icon.textContent = "print";
+    link.appendChild(icon);
+    link.appendChild(document.createTextNode("Patient Schedule"));
+    control.replaceWith(link);
+    if (hint) hint.hidden = true;
+    return link;
+  }
+
   if (typeof document !== "undefined") {
     const initAll = () => {
+      syncHeaderHeight();
       initConsensusResolution(document);
       initCandidateSelection(document);
       initLiveReviewPreview(document);
       initWithheldVlmRestore(document);
+      if (typeof window !== "undefined") {
+        window.addEventListener("resize", syncHeaderHeight, { passive: true });
+      }
+      if (typeof ResizeObserver === "function") {
+        const header = document.querySelector("header");
+        if (header) {
+          const observer = new ResizeObserver(() => syncHeaderHeight());
+          observer.observe(header);
+        }
+      }
     };
     if (document.readyState === "loading") {
       document.addEventListener("DOMContentLoaded", initAll);
@@ -917,5 +978,7 @@
     syncWithheldVlmPanel,
     applyLiveReviewResult,
     initLiveReviewPreview,
+    syncHeaderHeight,
+    unlockPatientScheduleButton,
   };
 })(window);

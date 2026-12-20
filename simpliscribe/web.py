@@ -26,7 +26,17 @@ from .inference import (
     structure_medications,
 )
 from .ocr import PDF_RENDER_SCALE, extract_ocr_result, get_ocr_state, ocr_analysis_id, validate_document
-from .reporting import build_pdf_report
+from .reporting import (
+    _collect_duplicate_warnings,
+    _format_lasa_message,
+    _format_number,
+    _format_slot_value,
+    _format_timing_and_duration,
+    build_pdf_report,
+    display_timestamp,
+    safe_list,
+    safe_text,
+)
 from .schemas import analysis_output_contract
 from .security import current_user, owner_id, public_user_context, require_user, verify_csrf
 from .storage import (
@@ -223,20 +233,156 @@ async def history_payload(request: Request) -> dict[str, Any]:
     return {"analyses": load_history(owner_id(request))}
 
 
-async def download_report(request: Request, analysis_id: str) -> Response:
+def _is_patient_schedule_confirmed(analysis: Mapping[str, Any]) -> bool:
+    return (
+        analysis.get("prescription_state") == "confirmed"
+        and analysis.get("review_status") in {"confirmed", "corrected"}
+    )
+
+
+def _build_patient_print_context(analysis: dict[str, Any], analysis_id: str) -> dict[str, Any]:
+    medications = analysis.get("medications") if isinstance(analysis.get("medications"), list) else []
+    pipeline = analysis.get("pipeline") if isinstance(analysis.get("pipeline"), dict) else {}
+    duplicate_warnings_raw = _collect_duplicate_warnings(analysis, pipeline)
+    duplicate_warnings: list[dict[str, Any]] = []
+    for dup in duplicate_warnings_raw:
+        meds_text = ", ".join(
+            f"{safe_text(item.get('name'), 'Unknown')} ({safe_text(item.get('strength'), 'N/A')})"
+            for item in (dup.get("medications") or [])
+            if isinstance(item, dict)
+        )
+        cum = dup.get("cumulative_strength_mg")
+        duplicate_warnings.append(
+            {
+                "salt": safe_text(dup.get("display_salt"), "Shared ingredient"),
+                "medications_text": meds_text,
+                "cumulative_mg": _format_number(cum) if cum is not None else "",
+            }
+        )
+
+    safety_notes: list[str] = []
+    schedule_rows: list[dict[str, Any]] = []
+    for med in medications:
+        if not isinstance(med, dict):
+            continue
+        med_name = safe_text(med.get("name"), "Unknown medication")
+        dose = safe_text(med.get("dosage"), "")
+        med_type = safe_text(med.get("type"), "")
+        meta_bits = [b for b in (dose if dose != "N/A" else "", med_type) if b]
+        sig = med.get("sig") if isinstance(med.get("sig"), dict) else None
+        slots: list[dict[str, Any]] = []
+        for slot_key in ("morning", "afternoon", "evening", "night"):
+            val = sig.get(slot_key) if sig else None
+            active = isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0
+            slots.append({"label": _format_slot_value(val) if active else "—", "active": active})
+        timing_text, duration_text = _format_timing_and_duration(med, sig)
+        human_schedule = safe_text(sig.get("human_schedule"), "") if sig else ""
+        if not human_schedule:
+            freq = safe_text(med.get("frequency"), "")
+            dur = safe_text(med.get("duration"), "")
+            parts = [p for p in (freq, f"for {dur}" if dur and dur != "N/A" else "") if p]
+            human_schedule = " ".join(parts)
+        patient_entered = bool(med.get("patient_entered"))
+        schedule_rows.append(
+            {
+                "name": med_name,
+                "meta": " • ".join(meta_bits),
+                "human_schedule": human_schedule,
+                "patient_entered": patient_entered,
+                "slots": slots,
+                "timing": timing_text,
+                "duration": duration_text,
+            }
+        )
+        if patient_entered:
+            safety_notes.append(
+                f"{med_name}: Patient-entered line. A pharmacist must verify it against the original prescription."
+            )
+        if med.get("lasa_risk"):
+            safety_notes.append(f"{med_name}: {_format_lasa_message(med)}")
+        for flag in safe_list(med.get("dosing_flags")):
+            safety_notes.append(f"{med_name}: Dosing check: {flag}")
+
+    return {
+        "analysis_id": analysis_id,
+        "patient_name": safe_text(analysis.get("patient_name")),
+        "doctor_name": safe_text(analysis.get("doctor_name")),
+        "prescription_date": safe_text(analysis.get("date")),
+        "confirmed_at": display_timestamp(analysis.get("reviewed_at") or analysis.get("created_at")),
+        "duplicate_warnings": duplicate_warnings,
+        "safety_notes": safety_notes,
+        "schedule_rows": schedule_rows,
+    }
+
+
+async def render_patient_print(request: Request, analysis_id: str, templates, mode: str = "patient") -> HTMLResponse:
+    owner = owner_id(request)
+    analysis = get_analysis_record(analysis_id, owner)
+    if analysis is None:
+        raise HTTPException(status_code=404, detail="Analysis not found.")
+    normalized_mode = (mode or "patient").strip().lower()
+    if normalized_mode not in {"patient"}:
+        raise HTTPException(status_code=400, detail="Invalid print mode. Use 'patient'.")
+    if not _is_patient_schedule_confirmed(analysis):
+        return templates.TemplateResponse(
+            request,
+            "print_patient.html",
+            {
+                "app_name": settings.app_name,
+                "analysis_id": analysis_id,
+                "confirmation_required": True,
+                "confirmation_message": "Confirm the human review before viewing or printing a patient-ready medication schedule.",
+                **public_user_context(request),
+            },
+            status_code=409,
+        )
+    patient_context = _build_patient_print_context(analysis, analysis_id)
+    return templates.TemplateResponse(
+        request,
+        "print_patient.html",
+        {
+            "app_name": settings.app_name,
+            "confirmation_required": False,
+            **patient_context,
+            **public_user_context(request),
+        },
+    )
+
+
+async def download_report(
+    request: Request,
+    analysis_id: str,
+    mode: str = "review",
+    inline: bool = False,
+) -> Response:
+    normalized_mode = (mode or "review").strip().lower()
+    if normalized_mode not in {"review", "patient"}:
+        raise HTTPException(status_code=400, detail="Invalid report mode. Use 'review' or 'patient'.")
     owner = owner_id(request)
     analysis = get_analysis_record(analysis_id, owner)
     if analysis is None:
         raise HTTPException(status_code=404, detail="Analysis not found.")
     if analysis.get("prescription_state") in {"uploaded", "processing", "processing_failed"}:
         return JSONResponse(status_code=503, content={"error_code": "REPORT_UNAVAILABLE", "analysis_id": analysis_id, "error": "The prescription is not ready for a report."})
+    if normalized_mode == "patient" and not _is_patient_schedule_confirmed(analysis):
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": "Confirm the human review before exporting a patient-ready medication schedule.",
+                "error_code": "CONFIRMATION_REQUIRED",
+            },
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        )
 
     try:
-        analysis["medications"] = await asyncio.to_thread(
-            hydrate_medication_references, analysis.get("medications") or []
-        )
+        if normalized_mode == "review":
+            analysis["medications"] = await asyncio.to_thread(
+                hydrate_medication_references, analysis.get("medications") or []
+            )
         with timed_stage(analysis_id, "report_generation"):
-            pdf_bytes = build_pdf_report(analysis, settings.app_name)
+            pdf_bytes = await asyncio.to_thread(
+                build_pdf_report, analysis, settings.app_name, mode=normalized_mode
+            )
     except Exception:
         logger.warning("analysis_id=%s stage=report_generation status=error error_code=REPORT_UNAVAILABLE", analysis_id)
         return JSONResponse(
@@ -249,14 +395,21 @@ async def download_report(request: Request, analysis_id: str) -> Response:
             headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
         )
     try:
-        append_audit_event(str(uuid.uuid4()), owner, "report_downloaded", analysis_id)
+        append_audit_event(
+            str(uuid.uuid4()),
+            owner,
+            "patient_schedule_downloaded" if normalized_mode == "patient" else "report_downloaded",
+            analysis_id,
+        )
     except Exception:
         logger.warning("analysis_id=%s stage=report_audit status=error error_code=AUDIT_FAILED", analysis_id)
     safe_name = sanitize_filename(str(analysis.get("filename") or "analysis"))
-    download_name = f"{Path(safe_name).stem}_report.pdf"
+    suffix = "_medication_schedule.pdf" if normalized_mode == "patient" else "_report.pdf"
+    download_name = f"{Path(safe_name).stem}{suffix}"
     encoded_name = quote(download_name)
+    disposition = "inline" if inline else "attachment"
     headers = {
-        "Content-Disposition": f"attachment; filename=\"{download_name}\"; filename*=UTF-8''{encoded_name}",
+        "Content-Disposition": f"{disposition}; filename=\"{download_name}\"; filename*=UTF-8''{encoded_name}",
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
     }

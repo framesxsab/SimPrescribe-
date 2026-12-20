@@ -19,25 +19,22 @@
                         "background-dark": "#10201d",
                     },
                     fontFamily: {
-                        "display": ["Inter"]
+                        "display": ["Inter", "sans-serif"]
                     },
-                    borderRadius: {"DEFAULT": "0.5rem", "lg": "1rem", "xl": "1.5rem", "full": "9999px"},
                 },
             },
         }
     </script>
     <link rel="stylesheet" href="/static/workspace.css"/>
-    <style>
-        body { font-family: 'Inter', sans-serif; }
-    </style>
 </head>
-<body class="bg-background-light dark:bg-background-dark text-slate-900 dark:text-slate-100 min-h-screen">
+<body class="bg-slate-50 dark:bg-background-dark text-slate-900 dark:text-slate-100 min-h-screen">
 {% set current = 'dashboard' %}
+{% set nav_max_width = 'max-w-7xl' %}
 {% include "partials/nav.html" %}
-<main id="main-content" class="max-w-6xl mx-auto px-6 py-10">
-    <section class="mb-12 max-w-3xl">
-        <p class="text-sm font-semibold text-primary mb-3">Prescription review workspace</p>
-        <h1 class="text-3xl md:text-4xl font-bold text-slate-900 dark:text-white mb-4 tracking-tight">
+<main id="main-content" class="max-w-7xl mx-auto px-4 sm:px-6 py-8">
+    <section class="mb-8 max-w-3xl">
+        <p class="text-xs font-semibold uppercase tracking-[0.14em] text-primary mb-2">Prescription review workspace</p>
+        <h1 class="text-3xl md:text-4xl font-bold text-slate-900 dark:text-white mb-3 tracking-tight">
             Check your prescription before you order.
         </h1>
         <p class="text-base text-slate-600 dark:text-slate-400 leading-relaxed">
@@ -45,48 +42,48 @@
         </p>
     </section>
 
-    <div class="grid grid-cols-1 lg:grid-cols-2 gap-8 mb-16">
-        <div class="bg-white dark:bg-slate-900/50 p-8 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col items-center justify-center text-center">
-            <form id="upload-form" class="w-full h-64 border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-2xl bg-slate-50 dark:bg-slate-900/60 flex flex-col items-center justify-center group cursor-pointer hover:border-primary hover:bg-primary/5 transition-all relative">
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-12">
+        <div class="bg-white dark:bg-slate-900/50 p-6 sm:p-8 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col items-center justify-center text-center">
+            <form id="upload-form" class="w-full min-h-[16rem] px-4 py-6 border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-900/60 flex flex-col items-center justify-center group cursor-pointer hover:border-primary hover:bg-primary/5 transition-all relative">
                 <label for="prescription_image" class="sr-only">Prescription image or PDF</label>
                 <input type="file" id="prescription_image" name="file" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer" accept="image/png, image/jpeg, image/webp, application/pdf" aria-describedby="upload-text">
-                <span class="material-symbols-outlined text-4xl text-primary mb-3">cloud_upload</span>
-                <p class="text-slate-900 dark:text-white font-semibold mb-1" id="upload-text">Drag and drop prescription</p>
-                <p class="text-xs text-slate-500 mb-6 font-medium">PDF, JPG, PNG, or WEBP</p>
-                <button type="button" class="bg-primary text-white px-5 py-3 rounded-xl font-semibold text-sm shadow-sm hover:bg-primary/90 transition-colors pointer-events-none">
+                <span class="material-symbols-outlined text-4xl text-primary mb-3" aria-hidden="true">cloud_upload</span>
+                <p class="max-w-full px-4 truncate text-slate-900 dark:text-white font-semibold mb-1" id="upload-text">Drag and drop prescription</p>
+                <p class="text-xs text-slate-600 mb-5 font-medium">PDF, JPG, PNG, or WEBP</p>
+                <button type="button" class="action-btn action-btn-primary pointer-events-none px-5 py-2.5">
                     Choose prescription
                 </button>
             </form>
             <div class="mt-4 w-full text-center">
-                 <label class="mb-4 flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 text-left text-xs leading-5 text-slate-600">
+                 <label class="mb-4 flex items-start gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-left text-xs leading-5 text-slate-700">
                     <input id="processing-consent" type="checkbox" class="mt-1 rounded border-slate-300 text-primary focus:ring-primary">
                     <span>I agree to have this prescription turned into a medicine list. I will check the result against the original before using it.</span>
                  </label>
-                 <button id="analyze-btn" type="button" disabled class="hidden bg-slate-900 text-white dark:bg-white dark:text-slate-900 px-8 py-3 rounded-xl font-semibold text-sm shadow-sm hover:bg-slate-800 dark:hover:bg-slate-100 transition-colors mx-auto disabled:opacity-40 disabled:cursor-not-allowed">Start review</button>
-                 <p id="consent-hint" class="hidden mt-2 text-xs text-amber-700" role="alert">Check consent before analysis starts.</p>
+                 <button id="analyze-btn" type="button" disabled class="hidden bg-slate-900 text-white dark:bg-white dark:text-slate-900 px-8 py-2.5 rounded-lg font-semibold text-sm shadow-sm hover:bg-slate-800 dark:hover:bg-slate-100 transition-colors mx-auto disabled:opacity-40 disabled:cursor-not-allowed">Start review</button>
+                 <p id="consent-hint" class="hidden mt-2 text-xs font-medium text-amber-800" role="alert">Check consent before analysis starts.</p>
             </div>
-            <p class="mt-4 text-xs text-slate-500">Maximum upload size: {{ max_upload_mb }} MB</p>
-            <div class="mt-6 flex items-center gap-2 text-slate-500 text-xs text-center mx-auto justify-center">
-                <span class="material-symbols-outlined text-sm">info</span>
+            <p class="mt-4 text-xs text-slate-600">Maximum upload size: {{ max_upload_mb }} MB</p>
+            <div class="mt-3 flex items-center gap-2 text-slate-600 text-xs text-center mx-auto justify-center">
+                <span class="material-symbols-outlined text-sm" aria-hidden="true">info</span>
                 Your uploaded prescription stays private to your account and is kept only for the configured retention period.
             </div>
         </div>
         
-        <div class="h-full bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
+        <div class="h-full bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
                 <div class="p-6 h-full flex flex-col">
-                    <div class="flex items-center justify-between mb-4">
-                        <h2 class="text-sm font-semibold tracking-wide text-slate-500">Prescription preview</h2>
-                        <span id="scan-status" class="px-3 py-1.5 bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 text-[10px] font-bold rounded-full uppercase">Waiting for file</span>
+                    <div class="flex items-center justify-between gap-3 mb-4">
+                        <h2 class="text-sm font-semibold tracking-wide text-slate-600">Prescription preview</h2>
+                        <span id="scan-status" class="px-3 py-1 bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 text-[10px] font-bold rounded-full uppercase">Waiting for file</span>
                     </div>
-                    <div class="flex-1 rounded-2xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 overflow-hidden relative flex items-center justify-center">
+                    <div class="flex-1 min-h-[16rem] rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 overflow-hidden relative flex items-center justify-center">
                         <img id="preview-image" class="hidden w-full h-full object-contain bg-slate-50" src="" alt="Selected prescription preview"/>
-                        <div id="pdf-preview-label" class="hidden absolute inset-6 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-white/80 dark:bg-slate-900/90 px-6 py-8 text-center">
+                        <div id="pdf-preview-label" class="hidden absolute inset-4 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900/95 px-6 py-8 text-center">
                             <span class="material-symbols-outlined text-5xl text-primary" aria-hidden="true">picture_as_pdf</span>
-                            <p class="mt-4 text-sm font-bold text-slate-900 dark:text-white">PDF ready</p>
-                            <p class="mt-2 text-xs text-slate-500">We’ll read the first page.</p>
+                            <p class="mt-3 text-sm font-bold text-slate-900 dark:text-white">PDF ready</p>
+                            <p class="mt-1.5 text-xs text-slate-600">We’ll read the first page.</p>
                         </div>
                         <div id="processing-overlay" class="hidden absolute inset-0 flex items-center justify-center bg-slate-900/20 dark:bg-slate-100/10 backdrop-blur-sm z-10 transition-opacity" role="status" aria-live="polite" aria-busy="false">
-                            <div class="bg-white/95 dark:bg-slate-800/95 px-5 py-3 rounded-2xl shadow-lg border border-primary/20 flex items-center gap-3">
+                            <div class="bg-white/95 dark:bg-slate-800/95 px-5 py-3 rounded-xl shadow-lg border border-primary/20 flex items-center gap-3">
                                 <span class="h-5 w-5 rounded-full border-2 border-primary border-t-transparent animate-spin" aria-hidden="true"></span>
                                 <span id="loader-status" class="text-xs font-bold text-slate-700 dark:text-slate-200">Preparing your review…</span>
                             </div>
@@ -96,60 +93,62 @@
             </div>
     </div>
 
-    <div id="analyze-error" class="hidden mb-8 rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-800" role="alert"></div>
+    <div id="analyze-error" class="hidden mb-8 rounded-xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-800" role="alert"></div>
     
     <section id="results-area" class="hidden">
-        <div id="review-banner" role="status" class="mb-6 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm text-amber-900">
+        <div id="review-banner" role="status" class="mb-4 safety-strip">
             <strong>Please check this list.</strong> Compare every name, strength, frequency, and duration with the original prescription before you rely on it. This tool does not prescribe or choose medicines.
             <p id="pipeline-warning" class="mt-1 text-xs text-amber-800"></p>
         </div>
-        <div id="pipeline-status" class="mb-6 hidden rounded-2xl border border-slate-200 bg-white dark:bg-slate-900 px-5 py-4 text-sm text-slate-700 dark:text-slate-200"></div>
-        <div class="flex items-center justify-between mb-8">
+        <div id="pipeline-status" class="mb-6 hidden rounded-xl border border-slate-200 bg-white dark:bg-slate-900 px-4 py-3 text-sm text-slate-700 dark:text-slate-200"></div>
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-6">
             <div>
-                <h2 class="text-2xl font-bold text-slate-900 dark:text-white">Medication summary</h2>
-                <p class="mt-1 text-sm text-slate-500">Check the medicine names and instructions against the original prescription.</p>
+                <h2 class="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">Medication summary</h2>
+                <p class="mt-1 text-sm text-slate-600">Check the medicine names and instructions against the original prescription.</p>
             </div>
-            <button id="download-report-btn" class="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white dark:bg-slate-900 px-4 py-2 text-sm font-semibold text-slate-700 dark:text-slate-200 hover:border-slate-400 transition-colors">
+            <button id="download-report-btn" class="action-btn action-btn-secondary shrink-0">
                 Download PDF report
-                <span class="material-symbols-outlined text-sm">download</span>
+                <span class="material-symbols-outlined text-base" aria-hidden="true">download</span>
             </button>
         </div>
-        <div class="mb-6 grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div class="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-4">
-                <div class="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center text-primary"><span class="material-symbols-outlined">person</span></div>
-                <div>
-                    <p class="text-[10px] uppercase tracking-wider font-bold text-slate-400">Patient Name</p>
-                    <p id="patient-name-display" class="font-semibold text-slate-900 dark:text-white">N/A</p>
+        <div class="mb-6 metadata-strip">
+            <div class="metadata-strip-items">
+                <div class="metadata-strip-item">
+                    <span class="material-symbols-outlined text-base text-primary shrink-0" aria-hidden="true">person</span>
+                    <div>
+                        <p class="text-[10px] uppercase tracking-wider font-bold text-slate-500">Patient Name</p>
+                        <p id="patient-name-display" class="text-sm font-semibold text-slate-900 dark:text-white">N/A</p>
+                    </div>
                 </div>
-            </div>
-            <div class="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-4">
-                <div class="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center text-primary"><span class="material-symbols-outlined">medical_services</span></div>
-                <div>
-                    <p class="text-[10px] uppercase tracking-wider font-bold text-slate-400">Doctor Name</p>
-                    <p id="doctor-name-display" class="font-semibold text-slate-900 dark:text-white">N/A</p>
+                <div class="metadata-strip-item">
+                    <span class="material-symbols-outlined text-base text-primary shrink-0" aria-hidden="true">medical_services</span>
+                    <div>
+                        <p class="text-[10px] uppercase tracking-wider font-bold text-slate-500">Doctor Name</p>
+                        <p id="doctor-name-display" class="text-sm font-semibold text-slate-900 dark:text-white">N/A</p>
+                    </div>
                 </div>
-            </div>
-            <div class="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-4">
-                <div class="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center text-primary"><span class="material-symbols-outlined">calendar_today</span></div>
-                <div>
-                    <p class="text-[10px] uppercase tracking-wider font-bold text-slate-400">Date</p>
-                    <p id="date-display" class="font-semibold text-slate-900 dark:text-white">N/A</p>
+                <div class="metadata-strip-item">
+                    <span class="material-symbols-outlined text-base text-primary shrink-0" aria-hidden="true">calendar_today</span>
+                    <div>
+                        <p class="text-[10px] uppercase tracking-wider font-bold text-slate-500">Date</p>
+                        <p id="date-display" class="text-sm font-semibold text-slate-900 dark:text-white">N/A</p>
+                    </div>
                 </div>
             </div>
         </div>
 
-        <div class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+        <div class="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
             <div class="overflow-x-auto">
-                <table class="responsive-medicine-table min-w-[760px] w-full text-left border-collapse">
+                <table class="responsive-medicine-table min-w-[600px] w-full text-left border-collapse">
                     <caption class="sr-only">Medicine list with strength, schedule, duration, and notes</caption>
                     <thead>
                         <tr class="bg-slate-50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-800">
-                            <th scope="col" class="px-6 py-4 text-xs font-bold uppercase tracking-wider text-slate-500 whitespace-nowrap">Medicine</th>
-                            <th scope="col" class="px-6 py-4 text-xs font-bold uppercase tracking-wider text-slate-500 whitespace-nowrap">What it contains</th>
-                            <th scope="col" class="px-6 py-4 text-xs font-bold uppercase tracking-wider text-slate-500 whitespace-nowrap">Strength</th>
-                            <th scope="col" class="px-6 py-4 text-xs font-bold uppercase tracking-wider text-slate-500 whitespace-nowrap">How often</th>
-                            <th scope="col" class="px-6 py-4 text-xs font-bold uppercase tracking-wider text-slate-500 whitespace-nowrap">How long</th>
-                            <th scope="col" class="px-6 py-4 text-xs font-bold uppercase tracking-wider text-slate-500">Note</th>
+                            <th scope="col" class="px-4 py-3 text-xs font-bold uppercase tracking-wider text-slate-600 whitespace-nowrap">Medicine</th>
+                            <th scope="col" class="px-4 py-3 text-xs font-bold uppercase tracking-wider text-slate-600 whitespace-nowrap">What it contains</th>
+                            <th scope="col" class="px-4 py-3 text-xs font-bold uppercase tracking-wider text-slate-600 whitespace-nowrap">Strength</th>
+                            <th scope="col" class="px-4 py-3 text-xs font-bold uppercase tracking-wider text-slate-600 whitespace-nowrap">How often</th>
+                            <th scope="col" class="px-4 py-3 text-xs font-bold uppercase tracking-wider text-slate-600 whitespace-nowrap">How long</th>
+                            <th scope="col" class="px-4 py-3 text-xs font-bold uppercase tracking-wider text-slate-600">Note</th>
                         </tr>
                     </thead>
                     <tbody id="medications-table-body" class="divide-y divide-slate-100 dark:divide-slate-800/60">
@@ -159,32 +158,31 @@
         </div>
     </section>
 
-    <section id="recent-activity" class="mt-16">
-        <div class="flex items-center justify-between gap-4 mb-6">
+    <section id="recent-activity" class="mt-14">
+        <div class="flex flex-wrap items-center justify-between gap-4 mb-5">
             <div>
-        <h2 class="text-2xl font-bold text-slate-900 dark:text-white">Recent scans</h2>
-                <p class="text-sm text-slate-500">Your saved prescription reviews.</p>
+                <h2 class="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">Recent scans</h2>
+                <p class="text-sm text-slate-600">Your saved prescription reviews.</p>
             </div>
-            <a href="/history" class="text-sm font-bold text-primary hover:underline">View all history</a>
+            <a href="/history" class="text-sm font-semibold text-primary hover:underline">View all history</a>
         </div>
         {% if recent_analyses %}
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
             {% for analysis in recent_analyses %}
-            <a href="/details/{{ analysis.id }}" class="block rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50 p-5 shadow-sm hover:border-slate-300 dark:hover:border-slate-700 transition-colors">
+            <a href="/details/{{ analysis.id }}" class="block rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50 p-5 shadow-sm hover:border-slate-300 dark:hover:border-slate-700 transition-colors">
                 <p class="text-[11px] uppercase tracking-[0.12em] text-slate-500 font-semibold">{{ analysis.created_at|patient_datetime }}</p>
-                <h3 class="mt-2 text-lg font-bold text-slate-900 dark:text-white">{{ analysis.filename or 'Prescription' }}</h3>
-                <p class="mt-2 text-sm text-slate-600 dark:text-slate-400">
+                <h3 class="mt-1.5 text-lg font-bold tracking-tight text-slate-900 dark:text-white break-words">{{ analysis.filename or 'Prescription' }}</h3>
+                <p class="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
                     {{ analysis.medications|length }} medication{% if analysis.medications|length != 1 %}s{% endif %} found
                 </p>
                 {% if analysis.pipeline and analysis.pipeline.degraded %}
-                <p class="mt-2 text-xs font-semibold uppercase tracking-wide text-amber-700">Manual review recommended</p>
+                <p class="mt-2 text-xs font-semibold uppercase tracking-wide text-amber-800">Manual review recommended</p>
                 {% endif %}
-
             </a>
             {% endfor %}
         </div>
         {% else %}
-        <div class="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-slate-900/40 p-8 text-center text-sm text-slate-500">
+        <div class="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-slate-900/40 p-8 text-center text-sm text-slate-600">
             No saved analyses yet. Your recent scans will appear here.
         </div>
         {% endif %}
@@ -193,37 +191,37 @@
 
 <template id="medication-row-template">
     <tr class="hover:bg-slate-50/50 dark:hover:bg-slate-800/20 transition-colors">
-        <td data-label="Medicine" class="px-6 py-4 align-top">
+        <td data-label="Medicine" class="px-4 py-3.5 align-top">
             <div class="font-bold text-slate-900 dark:text-white med-name text-sm"></div>
-            <div class="text-xs text-slate-500 mt-1 med-type uppercase tracking-wide font-semibold"></div>
-            <div class="hidden mt-2 text-[10px] font-bold uppercase tracking-wide text-amber-700 med-review">Needs review</div>
+            <div class="text-xs text-slate-600 mt-0.5 med-type uppercase tracking-wide font-semibold"></div>
+            <div class="hidden mt-1.5 text-[10px] font-bold uppercase tracking-wide text-amber-800 med-review">Needs review</div>
         </td>
-        <td data-label="What it contains" class="px-6 py-4 align-top text-sm text-slate-600 dark:text-slate-300 med-composition"></td>
-        <td data-label="Strength" class="px-6 py-4 align-top whitespace-nowrap">
+        <td data-label="What it contains" class="px-4 py-3.5 align-top text-sm text-slate-600 dark:text-slate-300 med-composition"></td>
+        <td data-label="Strength" class="px-4 py-3.5 align-top whitespace-nowrap">
             <span class="inline-flex items-center px-2.5 py-1 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold med-dosage"></span>
         </td>
-        <td data-label="How often" class="px-6 py-4 align-top text-sm font-medium text-slate-800 dark:text-slate-200 med-frequency"></td>
-        <td data-label="How long" class="px-6 py-4 align-top text-sm font-medium text-slate-800 dark:text-slate-200 med-duration whitespace-nowrap"></td>
-        <td data-label="Note" class="px-6 py-4 align-top text-xs text-slate-500 leading-relaxed med-insight"></td>
+        <td data-label="How often" class="px-4 py-3.5 align-top text-sm font-medium text-slate-800 dark:text-slate-200 med-frequency"></td>
+        <td data-label="How long" class="px-4 py-3.5 align-top text-sm font-medium text-slate-800 dark:text-slate-200 med-duration whitespace-nowrap"></td>
+        <td data-label="Note" class="px-4 py-3.5 align-top text-xs text-slate-600 leading-relaxed med-insight"></td>
     </tr>
     <tr class="med-alt-row border-t-0">
-        <td data-label="" colspan="6" class="px-6 pb-4 pt-0">
-            <p class="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">If unavailable</p>
+        <td data-label="" colspan="6" class="px-4 pb-3.5 pt-0">
+            <p class="text-[10px] font-bold uppercase tracking-wider text-slate-600 mb-1">If unavailable</p>
             <div class="med-local-alts flex flex-wrap gap-1.5"></div>
         </td>
     </tr>
 </template>
 
-<footer class="mt-20 border-t border-slate-200 dark:border-slate-800 py-10 bg-white dark:bg-slate-950">
-    <div class="max-w-7xl mx-auto px-6 flex flex-col md:flex-row justify-between items-center gap-8">
-        <div class="flex items-center gap-3 opacity-80">
-            <div class="w-8 h-8 bg-slate-500 rounded-lg flex items-center justify-center text-white">
-                <span class="material-symbols-outlined text-lg">health_metrics</span>
+<footer class="mt-16 border-t border-slate-200 dark:border-slate-800 py-8 bg-white dark:bg-slate-950 no-print">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 flex flex-col md:flex-row justify-between items-center gap-6">
+        <div class="flex items-center gap-3">
+            <div class="w-8 h-8 bg-primary rounded-lg flex items-center justify-center text-white shrink-0" aria-hidden="true">
+                <span class="material-symbols-outlined text-lg leading-none">health_metrics</span>
             </div>
             <p class="text-lg font-bold tracking-tight text-slate-900 dark:text-white">{{ app_name }}</p>
         </div>
         <div class="flex items-center gap-2 bg-slate-100 dark:bg-slate-900/30 px-4 py-2 rounded-full border border-slate-200 dark:border-slate-700">
-            <span class="material-symbols-outlined text-slate-600 dark:text-slate-300 text-lg">memory</span>
+            <span class="material-symbols-outlined text-slate-600 dark:text-slate-300 text-lg" aria-hidden="true">memory</span>
             <span class="text-xs font-semibold text-slate-700 dark:text-slate-300 tracking-wide uppercase">Private history enabled</span>
         </div>
     </div>
@@ -368,11 +366,11 @@
             medicationsContainer.innerHTML = `
                 <tr>
                     <td colspan="6" class="px-6 py-10 text-center">
-                        <div class="text-slate-400 mb-2">
-                            <span class="material-symbols-outlined text-3xl">search_off</span>
+                        <div class="text-slate-500 mb-2">
+                            <span class="material-symbols-outlined text-3xl" aria-hidden="true">search_off</span>
                         </div>
-                        <p class="text-sm font-semibold text-slate-500">No medications could be identified</p>
-            <p class="text-xs text-slate-400 mt-1">The prescription was difficult to read. Try a clearer image and compare the result with the original.</p>
+                        <p class="text-sm font-semibold text-slate-700">No medications could be identified</p>
+            <p class="text-xs text-slate-600 mt-1">The prescription was difficult to read. Try a clearer image and compare the result with the original.</p>
                     </td>
                 </tr>
             `;
@@ -387,18 +385,21 @@
         if(e.target.files && e.target.files[0]) {
             const file = e.target.files[0];
             uploadText.innerText = file.name;
-            scanStatus.className = "px-3 py-1.5 bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400 text-[10px] font-bold rounded-full uppercase";
+            uploadText.title = file.name;
+            scanStatus.className = "px-3 py-1 bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400 text-[10px] font-bold rounded-full uppercase";
             scanStatus.innerText = "Ready to review";
             syncAnalyzeEnabled();
 
             if (file.type === 'application/pdf') {
-                previewImage.src = pdfPlaceholderSvg;
-                previewImage.classList.remove('hidden');
+                previewImage.src = '';
+                previewImage.classList.add('hidden');
                 pdfPreviewLabel.classList.remove('hidden');
+                pdfPreviewLabel.classList.add('flex', 'flex-col', 'items-center', 'justify-center');
                 return;
             }
 
             pdfPreviewLabel.classList.add('hidden');
+            pdfPreviewLabel.classList.remove('flex', 'flex-col', 'items-center', 'justify-center');
             const reader = new FileReader();
             reader.onload = function(loadEvent) {
                 previewImage.src = loadEvent.target.result;
