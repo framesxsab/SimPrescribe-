@@ -172,6 +172,18 @@ def seed_accessibility_fixture() -> dict[str, str]:
                     "conflict_count": 1,
                     "ocr_only_count": 1,
                     "vlm_only_count": 0,
+                    "suppressed_vlm_ungrounded_count": 1,
+                    "suppressed_vlm_ungrounded": [
+                        {
+                            "name": "Novacurex",
+                            "raw_extracted_name": "Novacurex",
+                            "type": "Tablet",
+                            "dosage": "50 mg",
+                            "frequency": "Once daily",
+                            "duration": "5 days",
+                            "reason": "Unverified Vision-only hint (not found in lexicon or OCR text).",
+                        }
+                    ],
                     "vision_latency_ms": 120.0,
                 },
             },

@@ -117,6 +117,13 @@ for (const [name, path] of routes) {
         await expect(
           page.locator('button[data-candidate-apply][data-med-index="2"][data-value="Brodin Syrup"]'),
         ).toBeVisible();
+
+        // Withheld Vision-only reads disclosure starts collapsed and excluded from the active table.
+        const withheldPanel = page.locator("#withheld-vlm-panel");
+        await expect(withheldPanel).toBeVisible();
+        await expect(withheldPanel).not.toHaveAttribute("open", "");
+        await expect(page.locator("[data-withheld-vlm-summary-text]")).toHaveText("Withheld Vision-only reads (1)");
+        await expect(page.locator("[data-med-table-body]")).not.toContainText("Novacurex");
       }
 
       // Zoom & Toggle All OCR Lines controls.
@@ -192,6 +199,42 @@ for (const [name, path] of routes) {
       await expect(page.locator('[data-candidate-panel="2"] [data-candidate-status]')).toContainText(
         "Applied candidate: Broden 250mg Tablet — exact match verified",
       );
+
+      // Expand the withheld Vision-only reads disclosure, run axe in the expanded state, and restore via 1-click.
+      const withheldPanel = page.locator("#withheld-vlm-panel");
+      await withheldPanel.locator("summary").click();
+      await expect(withheldPanel).toHaveAttribute("open", "");
+      await expect(withheldPanel).toContainText("Novacurex");
+      await expect(withheldPanel).toContainText("Ungrounded · Not in lexicon");
+      const addWithheldBtn = withheldPanel.locator('button[data-withheld-vlm-add][data-vlm-index="0"]');
+      await expect(addWithheldBtn).toBeVisible();
+
+      const expandedAxe = await new AxeBuilder({ page }).analyze();
+      const expandedViolations = expandedAxe.violations.filter((violation) =>
+        ["critical", "serious", "moderate"].includes(violation.impact),
+      );
+      expect(expandedViolations, JSON.stringify(expandedViolations, null, 2)).toEqual([]);
+
+      const restorePreviewPromise = page.waitForResponse(
+        (resp) =>
+          resp.url().endsWith(`/api/analyses/${process.env.A11Y_REVIEW_ID}/preview-review`) &&
+          resp.request().method() === "POST",
+        { timeout: 15_000 },
+      );
+      await addWithheldBtn.click();
+      await expect(addWithheldBtn).toBeDisabled();
+      await expect(addWithheldBtn).toHaveText("Added");
+      await expect(page.locator("#withheld-vlm-status")).toContainText("Added Novacurex to review");
+      await expect(page.locator('fieldset[data-medication-index="3"] input[data-field="name"]')).toHaveValue("Novacurex");
+
+      const restorePreviewResp = await restorePreviewPromise;
+      expect(restorePreviewResp.status()).toBe(200);
+      const restorePreviewJson = await restorePreviewResp.json();
+      expect(restorePreviewJson.medications).toHaveLength(4);
+      expect(restorePreviewJson.medications[3].name).toBe("Novacurex");
+      expect(restorePreviewJson.medications[3].restored_from_suppressed_vlm).toBe(true);
+      await expect(page.locator('tr[data-med-index="3"] [data-live-name]')).toHaveText("Novacurex");
+      await expect(page.locator("[data-med-count-text]")).toHaveText("4 medications identified");
     }
   });
 }

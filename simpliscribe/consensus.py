@@ -448,6 +448,7 @@ def reconcile_medications(
             suppressed_vlm_ungrounded.append({
                 "name": display_name,
                 "raw_extracted_name": str(vlm_med.get("raw_extracted_name") or display_name).strip(),
+                "type": str(vlm_med.get("type") or "Medication").strip() or "Medication",
                 "dosage": str(vlm_med.get("dosage") or "N/A").strip() or "N/A",
                 "frequency": str(vlm_med.get("frequency") or "Refer to prescription").strip() or "Refer to prescription",
                 "duration": str(vlm_med.get("duration") or "N/A").strip() or "N/A",

@@ -269,15 +269,362 @@
     return badge;
   }
 
+  function collectReviewMedications(container) {
+    const scope = container || document.getElementById("review-medications");
+    if (!scope) return [];
+    return [...scope.querySelectorAll("[data-medication-index]")].map((group) => {
+      const result = {};
+      group.querySelectorAll("[data-field]").forEach((input) => {
+        result[input.dataset.field] = input.value;
+      });
+      if (group.dataset.restoredVlmIndex != null && group.dataset.restoredVlmIndex !== "") {
+        const parsed = Number.parseInt(group.dataset.restoredVlmIndex, 10);
+        if (Number.isInteger(parsed)) {
+          result.restored_vlm_index = parsed;
+        }
+      }
+      return result;
+    });
+  }
+
+  function buildMedicineTableRow(idx, med) {
+    const tr = document.createElement("tr");
+    tr.className = "med-sync-row hover:bg-slate-50/60 transition-colors";
+    tr.dataset.medIndex = String(idx);
+    tr.tabIndex = 0;
+
+    const medTd = document.createElement("td");
+    medTd.setAttribute("data-label", "Medicine");
+    medTd.className = "px-6 py-4 align-top";
+
+    const nameDiv = document.createElement("div");
+    nameDiv.className = "font-bold text-slate-900 text-sm";
+    nameDiv.setAttribute("data-live-name", "");
+    nameDiv.textContent = med.name || "Unknown medication";
+    medTd.appendChild(nameDiv);
+
+    const typeDiv = document.createElement("div");
+    typeDiv.className = "text-[10px] uppercase tracking-wide font-semibold text-slate-500 mt-0.5";
+    typeDiv.setAttribute("data-live-type", "");
+    typeDiv.textContent = med.type || "Medication";
+    medTd.appendChild(typeDiv);
+
+    const ocrHost = document.createElement("div");
+    ocrHost.setAttribute("data-live-ocr-source", "");
+    medTd.appendChild(ocrHost);
+
+    const badgeHost = document.createElement("div");
+    badgeHost.setAttribute("data-live-match-badge", "");
+    medTd.appendChild(badgeHost);
+
+    if (med.consensus_status === "vlm_only") {
+      const consBadge = document.createElement("div");
+      consBadge.className = "consensus-badge consensus-badge-single";
+      consBadge.textContent = "Vision Only";
+      medTd.appendChild(consBadge);
+    }
+    if (med.restored_from_suppressed_vlm) {
+      const restoredNote = document.createElement("div");
+      restoredNote.className = "mt-0.5 text-[10px] text-slate-600";
+      restoredNote.textContent = "Restored from withheld Vision read";
+      medTd.appendChild(restoredNote);
+    }
+
+    const lasaHost = document.createElement("div");
+    lasaHost.setAttribute("data-live-lasa", "");
+    medTd.appendChild(lasaHost);
+
+    const needsReview = document.createElement("div");
+    needsReview.setAttribute("data-live-needs-review", "");
+    needsReview.className = "mt-1 text-[10px] font-bold uppercase tracking-wide text-amber-700";
+    needsReview.hidden = !med.requires_review;
+    needsReview.textContent = "Needs review";
+    medTd.appendChild(needsReview);
+
+    const flagsHost = document.createElement("div");
+    flagsHost.setAttribute("data-live-flags", "");
+    medTd.appendChild(flagsHost);
+
+    tr.appendChild(medTd);
+
+    const compTd = document.createElement("td");
+    compTd.setAttribute("data-label", "What it contains");
+    compTd.className = "px-6 py-4 align-top text-sm text-slate-600 max-w-[180px]";
+    compTd.setAttribute("data-live-composition", "");
+    compTd.textContent = med.composition || "—";
+    tr.appendChild(compTd);
+
+    const doseTd = document.createElement("td");
+    doseTd.setAttribute("data-label", "Strength");
+    doseTd.className = "px-6 py-4 align-top whitespace-nowrap";
+    const doseSpan = document.createElement("span");
+    doseSpan.className = "inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs font-bold";
+    doseSpan.setAttribute("data-live-dosage", "");
+    doseSpan.textContent = med.dosage || "N/A";
+    doseTd.appendChild(doseSpan);
+    tr.appendChild(doseTd);
+
+    const freqTd = document.createElement("td");
+    freqTd.setAttribute("data-label", "How often");
+    freqTd.className = "px-6 py-4 align-top text-sm font-medium text-slate-800";
+    const freqWrap = document.createElement("div");
+    const freqText = document.createElement("div");
+    freqText.setAttribute("data-live-frequency", "");
+    freqText.textContent = med.frequency || "N/A";
+    const sigHost = document.createElement("div");
+    sigHost.setAttribute("data-live-sig", "");
+    freqWrap.appendChild(freqText);
+    freqWrap.appendChild(sigHost);
+    freqTd.appendChild(freqWrap);
+    tr.appendChild(freqTd);
+
+    const durTd = document.createElement("td");
+    durTd.setAttribute("data-label", "How long");
+    durTd.className = "px-6 py-4 align-top text-sm font-medium text-slate-800 whitespace-nowrap";
+    const durWrap = document.createElement("div");
+    const durText = document.createElement("div");
+    durText.setAttribute("data-live-duration", "");
+    durText.textContent = med.duration || "N/A";
+    const unitsHost = document.createElement("div");
+    unitsHost.setAttribute("data-live-units", "");
+    durWrap.appendChild(durText);
+    durWrap.appendChild(unitsHost);
+    durTd.appendChild(durWrap);
+    tr.appendChild(durTd);
+
+    const noteTd = document.createElement("td");
+    noteTd.className = "px-6 py-4 align-top text-xs text-slate-500 leading-relaxed max-w-[220px]";
+    noteTd.setAttribute("data-live-insight", "");
+    noteTd.textContent = med.insight || "—";
+    tr.appendChild(noteTd);
+
+    return tr;
+  }
+
+  function buildReviewMedicationFieldset(idx, item, restoredVlmIndex) {
+    const medNumber = idx + 1;
+    const fieldset = document.createElement("fieldset");
+    fieldset.className = "rounded-xl border border-teal-200 bg-white p-3";
+    fieldset.dataset.medicationIndex = String(idx);
+    if (restoredVlmIndex != null && Number.isInteger(Number(restoredVlmIndex))) {
+      fieldset.dataset.restoredVlmIndex = String(restoredVlmIndex);
+    }
+
+    const legend = document.createElement("legend");
+    legend.className = "px-1 text-xs font-bold text-teal-800";
+    legend.textContent = `Medication ${medNumber}`;
+    fieldset.appendChild(legend);
+
+    if (restoredVlmIndex != null) {
+      const note = document.createElement("p");
+      note.className = "restored-vlm-note";
+      note.textContent = "Restored from withheld Vision-only read — verify before saving.";
+      fieldset.appendChild(note);
+    }
+
+    const fieldValues = {
+      name: item.name || "",
+      type: item.type || "Medication",
+      dosage: item.dosage || "N/A",
+      frequency: item.frequency || "Refer to prescription",
+      duration: item.duration || "N/A",
+    };
+
+    ["name", "type", "dosage", "frequency", "duration"].forEach((field) => {
+      const label = document.createElement("label");
+      label.className = "mt-2 block text-[10px] font-bold uppercase tracking-wide text-slate-500";
+      label.textContent = field;
+
+      const input = document.createElement("input");
+      input.dataset.field = field;
+      input.value = fieldValues[field];
+      input.className = "mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs normal-case tracking-normal text-slate-900";
+      label.appendChild(input);
+      fieldset.appendChild(label);
+
+      if (field === "name") {
+        const candPanel = document.createElement("div");
+        candPanel.className = "candidate-suggestions-panel";
+        candPanel.dataset.candidatePanel = String(idx);
+        candPanel.dataset.medNumber = String(medNumber);
+        candPanel.hidden = true;
+
+        const title = document.createElement("p");
+        title.className = "candidate-suggestions-title";
+        title.setAttribute("data-candidate-title", "");
+        title.hidden = true;
+        title.textContent = "Ambiguous match — choose candidate";
+
+        const meta = document.createElement("p");
+        meta.className = "candidate-suggestions-meta";
+        meta.setAttribute("data-candidate-meta", "");
+        meta.hidden = true;
+
+        const list = document.createElement("div");
+        list.className = "candidate-chip-list";
+        list.setAttribute("data-candidate-list", "");
+        list.setAttribute("role", "group");
+        list.setAttribute("aria-label", `Suggested medicine candidates for Medication ${medNumber}`);
+
+        const status = document.createElement("p");
+        status.className = "candidate-suggestions-status";
+        status.setAttribute("data-candidate-status", "");
+        status.setAttribute("role", "status");
+        status.setAttribute("aria-live", "polite");
+
+        candPanel.appendChild(title);
+        candPanel.appendChild(meta);
+        candPanel.appendChild(list);
+        candPanel.appendChild(status);
+        fieldset.appendChild(candPanel);
+      }
+    });
+
+    const preview = document.createElement("div");
+    preview.className = "live-review-preview";
+    preview.dataset.livePreview = String(idx);
+    preview.setAttribute("aria-live", "polite");
+    fieldset.appendChild(preview);
+
+    return fieldset;
+  }
+
+  function syncWithheldVlmPanel(remainingItems) {
+    const panel = document.querySelector("[data-withheld-vlm-panel]");
+    if (!panel) return;
+    const items = Array.isArray(remainingItems) ? remainingItems.filter(Boolean) : [];
+    const listEl = panel.querySelector("[data-withheld-vlm-list]");
+    const summaryText = panel.querySelector("[data-withheld-vlm-summary-text]");
+    if (!items.length) {
+      panel.open = false;
+      panel.hidden = true;
+      if (listEl) listEl.replaceChildren();
+      if (summaryText) summaryText.textContent = "Withheld Vision-only reads (0)";
+      return;
+    }
+    panel.hidden = false;
+    if (summaryText) summaryText.textContent = `Withheld Vision-only reads (${items.length})`;
+    if (!listEl) return;
+    listEl.replaceChildren();
+    items.forEach((item, idx) => {
+      const name = String(item.name || item.raw_extracted_name || "Unknown").trim() || "Unknown";
+      const li = document.createElement("li");
+      li.className = "withheld-vlm-item";
+      li.dataset.withheldVlmItem = String(idx);
+
+      const head = document.createElement("div");
+      head.className = "withheld-vlm-item-head";
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "withheld-vlm-name";
+      nameSpan.textContent = name;
+      const reasonBadge = document.createElement("span");
+      reasonBadge.className = "withheld-vlm-reason-badge";
+      reasonBadge.textContent = "Ungrounded · Not in lexicon";
+      head.appendChild(nameSpan);
+      head.appendChild(reasonBadge);
+      li.appendChild(head);
+
+      const metaParts = [];
+      if (item.dosage && item.dosage !== "N/A") metaParts.push(String(item.dosage));
+      if (item.frequency && item.frequency !== "Refer to prescription") metaParts.push(String(item.frequency));
+      if (item.duration && item.duration !== "N/A") metaParts.push(String(item.duration));
+      if (metaParts.length) {
+        const metaP = document.createElement("p");
+        metaP.className = "withheld-vlm-meta";
+        metaP.textContent = metaParts.join(" · ");
+        li.appendChild(metaP);
+      }
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "withheld-vlm-add-btn";
+      btn.dataset.withheldVlmAdd = "true";
+      btn.dataset.vlmIndex = String(idx);
+      btn.dataset.name = name;
+      btn.dataset.type = String(item.type || "Medication");
+      btn.dataset.dosage = String(item.dosage || "N/A");
+      btn.dataset.frequency = String(item.frequency || "Refer to prescription");
+      btn.dataset.duration = String(item.duration || "N/A");
+      btn.setAttribute("aria-label", `Add withheld Vision-only read ${name} to review`);
+      btn.textContent = "Add to review";
+      li.appendChild(btn);
+
+      listEl.appendChild(li);
+    });
+    initWithheldVlmRestore(panel);
+  }
+
+  let livePreviewRunner = null;
+
+  function initWithheldVlmRestore(root) {
+    const scope = root || document;
+    scope.querySelectorAll("[data-withheld-vlm-add]").forEach((button) => {
+      if (button.dataset.withheldBound === "true") return;
+      button.dataset.withheldBound = "true";
+      button.addEventListener("click", () => {
+        if (button.disabled || button.dataset.added === "true") return;
+        const container = document.getElementById("review-medications");
+        if (!container) return;
+        const vlmIdx = Number.parseInt(button.dataset.vlmIndex || "", 10);
+        if (!Number.isInteger(vlmIdx) || vlmIdx < 0) return;
+
+        const existingCount = container.querySelectorAll("[data-medication-index]").length;
+        const item = {
+          name: button.dataset.name || "",
+          type: button.dataset.type || "Medication",
+          dosage: button.dataset.dosage || "N/A",
+          frequency: button.dataset.frequency || "Refer to prescription",
+          duration: button.dataset.duration || "N/A",
+        };
+        const fieldset = buildReviewMedicationFieldset(existingCount, item, vlmIdx);
+        container.appendChild(fieldset);
+
+        if (typeof container._bindReviewInputs === "function") {
+          container._bindReviewInputs(fieldset);
+        }
+
+        button.disabled = true;
+        button.dataset.added = "true";
+        button.setAttribute("aria-pressed", "true");
+        button.classList.add("is-added");
+        button.textContent = "Added";
+
+        const statusNode = document.getElementById("withheld-vlm-status");
+        if (statusNode) {
+          statusNode.textContent = `Added ${item.name || "medication"} to review. Verify details and save corrections.`;
+        }
+
+        if (typeof livePreviewRunner === "function") {
+          livePreviewRunner();
+        }
+      });
+    });
+  }
+
   function applyLiveReviewResult(payload) {
     if (!payload || typeof payload !== "object") return;
     if (Array.isArray(payload.duplicate_salt_warnings)) {
       renderDuplicateSaltBanner(payload.duplicate_salt_warnings);
     }
     const meds = Array.isArray(payload.medications) ? payload.medications : [];
+    const tbody = document.querySelector("[data-med-table-body]");
+    if (tbody && meds.length) {
+      const emptyCell = tbody.querySelector('td[colspan="6"]');
+      if (emptyCell && emptyCell.parentElement) {
+        emptyCell.parentElement.remove();
+      }
+    }
+    const countText = document.querySelector("[data-med-count-text]");
+    if (countText) {
+      countText.textContent = `${meds.length} medication${meds.length === 1 ? "" : "s"} identified`;
+    }
     meds.forEach((med, idx) => {
       if (!med || typeof med !== "object") return;
-      const row = document.querySelector(`tr[data-med-index="${idx}"]`);
+      let row = document.querySelector(`tr[data-med-index="${idx}"]`);
+      if (!row && tbody) {
+        row = buildMedicineTableRow(idx, med);
+        tbody.appendChild(row);
+      }
       if (row) {
         const setNodeText = (selector, value, fallback) => {
           const el = row.querySelector(selector);
@@ -482,13 +829,7 @@
     async function runPreview() {
       if (activeController) activeController.abort();
       activeController = new AbortController();
-      const medications = [...container.querySelectorAll("[data-medication-index]")].map((group) => {
-        const result = {};
-        group.querySelectorAll("[data-field]").forEach((input) => {
-          result[input.dataset.field] = input.value;
-        });
-        return result;
-      });
+      const medications = collectReviewMedications(container);
       try {
         const response = await fetch(`/api/analyses/${encodeURIComponent(analysisId)}/preview-review`, {
           method: "POST",
@@ -512,28 +853,39 @@
       debounceTimer = window.setTimeout(runPreview, 250);
     }
 
-    container.querySelectorAll("input[data-field]").forEach((input) => {
-      if (input.dataset.field === "name") {
-        input.addEventListener("input", () => {
-          const fieldset = input.closest("fieldset[data-medication-index]");
-          if (!fieldset) return;
-          const medIdx = fieldset.dataset.medicationIndex;
-          const candPanel = fieldset.querySelector(`[data-candidate-panel="${medIdx}"]`);
-          if (
-            candPanel &&
-            candPanel.dataset.lastPicked &&
-            candPanel.dataset.lastPicked.trim().toLowerCase() !== input.value.trim().toLowerCase()
-          ) {
-            delete candPanel.dataset.lastPicked;
-            candPanel.classList.remove("is-resolved");
-            const statusEl = candPanel.querySelector("[data-candidate-status]");
-            if (statusEl) statusEl.textContent = "";
-          }
-        });
-      }
-      input.addEventListener("input", schedulePreview);
-      input.addEventListener("change", schedulePreview);
-    });
+    function bindReviewInputs(scopeEl) {
+      (scopeEl || container).querySelectorAll("input[data-field]").forEach((input) => {
+        if (input.dataset.previewInputBound === "true") return;
+        input.dataset.previewInputBound = "true";
+        if (input.dataset.field === "name") {
+          input.addEventListener("input", () => {
+            const fieldset = input.closest("fieldset[data-medication-index]");
+            if (!fieldset) return;
+            const medIdx = fieldset.dataset.medicationIndex;
+            const candPanel = fieldset.querySelector(`[data-candidate-panel="${medIdx}"]`);
+            if (
+              candPanel &&
+              candPanel.dataset.lastPicked &&
+              candPanel.dataset.lastPicked.trim().toLowerCase() !== input.value.trim().toLowerCase()
+            ) {
+              delete candPanel.dataset.lastPicked;
+              candPanel.classList.remove("is-resolved");
+              const statusEl = candPanel.querySelector("[data-candidate-status]");
+              if (statusEl) statusEl.textContent = "";
+            }
+          });
+        }
+        input.addEventListener("input", schedulePreview);
+        input.addEventListener("change", schedulePreview);
+      });
+    }
+
+    container._bindReviewInputs = bindReviewInputs;
+    livePreviewRunner = () => {
+      window.clearTimeout(debounceTimer);
+      return runPreview();
+    };
+    bindReviewInputs(container);
   }
 
   if (typeof document !== "undefined") {
@@ -541,6 +893,7 @@
       initConsensusResolution(document);
       initCandidateSelection(document);
       initLiveReviewPreview(document);
+      initWithheldVlmRestore(document);
     };
     if (document.readyState === "loading") {
       document.addEventListener("DOMContentLoaded", initAll);
@@ -557,8 +910,11 @@
     pipelineSummary,
     showBanner,
     errorMessage,
+    collectReviewMedications,
     initConsensusResolution,
     initCandidateSelection,
+    initWithheldVlmRestore,
+    syncWithheldVlmPanel,
     applyLiveReviewResult,
     initLiveReviewPreview,
   };
