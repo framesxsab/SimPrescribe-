@@ -29,6 +29,7 @@ from .web import (
     render_dashboard,
     render_details,
     render_history,
+    render_patient_print,
     retry_processing,
     review_analysis,
     start_analysis,
@@ -234,6 +235,11 @@ async def serve_details(request: Request, analysis_id: str) -> HTMLResponse:
     return await render_details(request, analysis_id, templates)
 
 
+@app.get("/details/{analysis_id}/print", response_class=HTMLResponse)
+async def serve_patient_print(request: Request, analysis_id: str, mode: str = "patient") -> HTMLResponse:
+    return await render_patient_print(request, analysis_id, templates, mode=mode)
+
+
 @app.get("/api/history")
 async def get_history(request: Request) -> dict:
     return await history_payload(request)
@@ -274,8 +280,8 @@ async def process_prescription(request: Request, analysis_id: str):
 
 @app.get("/api/report/{analysis_id}")
 @app.get("/api/analyses/{analysis_id}/report.pdf")
-async def get_report(request: Request, analysis_id: str):
-    return await download_report(request, analysis_id)
+async def get_report(request: Request, analysis_id: str, mode: str = "review", inline: bool = False):
+    return await download_report(request, analysis_id, mode=mode, inline=inline)
 
 
 @app.post("/api/analyses/{analysis_id}/retry")

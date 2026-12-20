@@ -8,37 +8,69 @@
     <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet"/>
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" rel="stylesheet"/>
-    <link rel="stylesheet" href="/static/workspace.css"/>
-    <style>
-        body { font-family: 'Inter', sans-serif; }
-        :root { --primary: #0f766e; }
-        .text-primary { color: var(--primary); }
-        .bg-primary { background-color: var(--primary); }
-        .border-primary { border-color: var(--primary); }
-        .bg-primary\/10 { background-color: color-mix(in srgb, var(--primary) 10%, transparent); }
-        .print-btn:focus { outline: 2px solid var(--primary); }
-        @media print {
-            header, .no-print { display: none !important; }
-            body { background: white; }
-            table { font-size: 11px; }
+    <script id="tailwind-config">
+        tailwind.config = {
+            darkMode: "class",
+            theme: {
+                extend: {
+                    colors: {
+                        "primary": "#0f766e",
+                    },
+                    fontFamily: {
+                        "display": ["Inter", "sans-serif"]
+                    },
+                },
+            },
         }
-    </style>
+    </script>
+    <link rel="stylesheet" href="/static/workspace.css"/>
 </head>
 <body class="min-h-screen bg-slate-50 text-slate-900">
     {% set current = 'details' %}
+    {% set nav_max_width = 'max-w-[96rem]' if has_provenance_canvas else 'max-w-7xl' %}
     {% include "partials/nav.html" %}
-    <main id="main-content" class="{% if has_provenance_canvas %}max-w-[92rem]{% else %}max-w-7xl{% endif %} mx-auto px-6 py-10">
+    <main id="main-content" class="{% if has_provenance_canvas %}max-w-[96rem]{% else %}max-w-7xl{% endif %} mx-auto px-4 sm:px-6 py-6">
       {% set pipeline = analysis.pipeline or {} %}
-      <div class="mb-6 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm text-amber-900">
-        <strong>Please check this list.</strong> Compare every medicine and instruction with the original prescription before you rely on it.
-        {% if pipeline.degraded or pipeline.error_code or pipeline.warnings %}
-        <p class="mt-2 text-xs text-amber-800">Note: this result may need additional review.</p>
-        {% endif %}
+      {% set patient_schedule_unlocked = (analysis.prescription_state == 'confirmed' and analysis.review_status in ('confirmed', 'corrected')) %}
+
+        <!-- Consolidated Clinical Header -->
+        <div class="mb-4 flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+            <div class="min-w-0 flex-1">
+                <p class="text-[11px] font-semibold uppercase tracking-[0.14em] text-primary mb-1">Prescription details</p>
+                <h1 class="min-w-0 break-words text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">{{ analysis.filename }}</h1>
+                <p class="mt-1 text-xs sm:text-sm text-slate-600">Saved on {{ analysis.created_at|patient_datetime }}</p>
+            </div>
+            <div class="no-print flex flex-wrap items-start gap-2 shrink-0">
+                <a id="details-download-pdf-btn" href="/api/analyses/{{ analysis.id }}/report.pdf" class="action-btn action-btn-secondary">
+                    <span class="material-symbols-outlined text-base" aria-hidden="true">download</span>
+                    Review PDF
+                </a>
+                <div class="flex flex-col items-start sm:items-end gap-0.5">
+                    {% if patient_schedule_unlocked %}
+                    <a id="patient-schedule-btn" href="/details/{{ analysis.id }}/print" data-print-url="/details/{{ analysis.id }}/print" class="action-btn action-btn-primary">
+                        <span class="material-symbols-outlined text-base" aria-hidden="true">print</span>
+                        Patient Schedule
+                    </a>
+                    <span id="patient-schedule-hint" class="text-[11px] font-medium text-slate-600" hidden>Confirm to unlock</span>
+                    {% else %}
+                    <button type="button" id="patient-schedule-btn" data-print-url="/details/{{ analysis.id }}/print" disabled title="Confirm review to unlock patient-ready export" aria-describedby="patient-schedule-hint" class="action-btn action-btn-secondary">
+                        <span class="material-symbols-outlined text-base" aria-hidden="true">lock</span>
+                        Patient Schedule
+                    </button>
+                    <span id="patient-schedule-hint" class="text-[11px] font-medium text-slate-600">Confirm to unlock</span>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+
+      <div class="safety-strip mb-3 flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span class="material-symbols-outlined text-base shrink-0 text-amber-800" aria-hidden="true">verified_user</span>
+        <span><strong>Please check this list.</strong> Compare every medicine and instruction with the original prescription before you rely on it.{% if pipeline.degraded or pipeline.error_code or pipeline.warnings %} <span class="font-semibold text-amber-900">Note: this result may need additional review.</span>{% endif %}</span>
       </div>
 
-      <div id="duplicate-salt-banner" role="alert" class="mb-6 rounded-2xl border border-rose-300 bg-rose-50 px-5 py-4 text-sm text-rose-900"{% if not pipeline.duplicate_salt_warnings %} hidden{% endif %}>
+      <div id="duplicate-salt-banner" role="alert" class="mb-4 rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-sm text-rose-900"{% if not pipeline.duplicate_salt_warnings %} hidden{% endif %}>
         <strong>Duplicate active ingredient detected — verify with pharmacist/clinician.</strong>
-        <ul id="duplicate-salt-list" class="mt-2 list-disc space-y-1 pl-5 text-xs">
+        <ul id="duplicate-salt-list" class="mt-1.5 list-disc space-y-1 pl-5 text-xs">
           {% for dup in pipeline.duplicate_salt_warnings or [] %}
           <li>
             <span class="font-bold">{{ dup.display_salt }}</span>
@@ -49,65 +81,38 @@
         </ul>
       </div>
 
-        <!-- Page Header -->
-        <div class="mb-8 flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-            <div>
-                <p class="text-xs font-semibold uppercase tracking-[0.14em] text-primary mb-1">Prescription details</p>
-                <h1 class="text-3xl font-extrabold tracking-tight text-slate-900">{{ analysis.filename }}</h1>
-                <p class="mt-2 text-sm text-slate-500">Saved on {{ analysis.created_at|patient_datetime }}</p>
-            </div>
-            <div class="no-print flex flex-wrap gap-2">
-            <button type="button" onclick="window.print()" class="print-btn inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:border-slate-400 transition-colors">
-                <span class="material-symbols-outlined text-base">print</span>
-                Print Report
-            </button>
-            <a href="/history" class="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:border-slate-400 transition-colors">
-                <span class="material-symbols-outlined text-base">arrow_back</span>
-                Back to History
-            </a>
-            </div>
-        </div>
-
-        <!-- Metadata Cards -->
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-8">
-            <div class="p-5 rounded-2xl bg-white border border-slate-200 shadow-sm flex items-center gap-4">
-                <div class="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center text-primary shrink-0">
-                    <span class="material-symbols-outlined">person</span>
+        <!-- Unified Metadata Summary Strip -->
+        <div class="metadata-strip mb-5">
+            <div class="metadata-strip-items">
+                <div class="metadata-strip-item">
+                    <span class="material-symbols-outlined text-base text-primary shrink-0" aria-hidden="true">person</span>
+                    <div class="min-w-0">
+                        <p class="text-[10px] uppercase tracking-wider font-bold text-slate-500">Patient</p>
+                        <p class="text-sm font-semibold text-slate-900 truncate max-w-[14rem]">{{ analysis.patient_name or 'N/A' }}</p>
+                    </div>
                 </div>
-                <div class="min-w-0">
-                    <p class="text-[10px] uppercase tracking-wider font-bold text-slate-500">Patient Name</p>
-                    <p class="font-semibold text-slate-900 truncate">{{ analysis.patient_name or 'N/A' }}</p>
+                <div class="metadata-strip-item">
+                    <span class="material-symbols-outlined text-base text-primary shrink-0" aria-hidden="true">medical_services</span>
+                    <div class="min-w-0">
+                        <p class="text-[10px] uppercase tracking-wider font-bold text-slate-500">Prescriber</p>
+                        <p class="text-sm font-semibold text-slate-900 truncate max-w-[14rem]">{{ analysis.doctor_name or 'N/A' }}</p>
+                    </div>
+                </div>
+                <div class="metadata-strip-item">
+                    <span class="material-symbols-outlined text-base text-primary shrink-0" aria-hidden="true">calendar_today</span>
+                    <div class="min-w-0">
+                        <p class="text-[10px] uppercase tracking-wider font-bold text-slate-500">Date</p>
+                        <p class="text-sm font-semibold text-slate-900">{{ analysis.date or 'N/A' }}</p>
+                    </div>
                 </div>
             </div>
-            <div class="p-5 rounded-2xl bg-white border border-slate-200 shadow-sm flex items-center gap-4">
-                <div class="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center text-primary shrink-0">
-                    <span class="material-symbols-outlined">medical_services</span>
-                </div>
-                <div class="min-w-0">
-                    <p class="text-[10px] uppercase tracking-wider font-bold text-slate-500">Prescribing Doctor</p>
-                    <p class="font-semibold text-slate-900 truncate">{{ analysis.doctor_name or 'N/A' }}</p>
-                </div>
-            </div>
-            <div class="p-5 rounded-2xl bg-white border border-slate-200 shadow-sm flex items-center gap-4">
-                <div class="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center text-primary shrink-0">
-                    <span class="material-symbols-outlined">calendar_today</span>
-                </div>
-                <div class="min-w-0">
-                    <p class="text-[10px] uppercase tracking-wider font-bold text-slate-500">Prescription Date</p>
-                    <p class="font-semibold text-slate-900">{{ analysis.date or 'N/A' }}</p>
-                </div>
-            </div>
-        </div>
-
-        <!-- Summary stat -->
-        <div class="mb-6 flex items-center gap-3">
-            <span class="inline-flex items-center gap-1.5 rounded-full bg-primary/10 px-3 py-1.5 text-xs font-bold text-primary" data-med-count-badge>
-                <span class="material-symbols-outlined text-sm">medication</span>
+            <span class="inline-flex items-center gap-1.5 rounded-full bg-teal-50 border border-teal-200 px-3 py-1 text-xs font-bold text-teal-800 shrink-0" data-med-count-badge>
+                <span class="material-symbols-outlined text-sm" aria-hidden="true">medication</span>
                 <span data-med-count-text>{{ analysis.medications|length }} medication{% if analysis.medications|length != 1 %}s{% endif %} identified</span>
             </span>
         </div>
 
-        <section class="details-layout-grid grid gap-8 {% if has_provenance_canvas %}details-layout-with-provenance xl:grid-cols-[minmax(360px,430px)_minmax(0,1fr)_310px]{% else %}xl:grid-cols-[1fr_320px]{% endif %}">
+        <section class="details-layout-grid {% if has_provenance_canvas %}details-layout-with-provenance{% endif %}">
 
             {% if has_provenance_canvas %}
             <section id="provenance-canvas-panel" aria-labelledby="provenance-canvas-heading" class="provenance-panel no-print">
@@ -151,28 +156,28 @@
             <!-- Medications Table -->
             <div class="min-w-0">
                 <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-                    <div class="px-6 py-4 border-b border-slate-100 bg-slate-50/80">
-                            <h2 class="font-bold text-slate-900">Medicine list</h2>
-                            <p class="text-xs text-slate-500 mt-0.5">Compare these names and instructions with the original prescription.</p>
+                    <div class="px-4 py-3.5 border-b border-slate-200 bg-slate-50/80">
+                            <h2 class="font-bold text-slate-900 text-sm">Medicine list</h2>
+                            <p class="text-xs text-slate-600 mt-0.5">Compare these names and instructions with the original prescription.</p>
                     </div>
                     <div class="overflow-x-auto">
-                        <table class="responsive-medicine-table min-w-[760px] w-full text-left border-collapse">
+                        <table class="responsive-medicine-table min-w-[540px] w-full text-left border-collapse">
                             <caption class="sr-only">Medicine list with strength, schedule, duration, and notes</caption>
                             <thead>
-                                <tr class="border-b border-slate-100">
-                                    <th scope="col" class="px-6 py-3 text-xs font-bold uppercase tracking-wider text-slate-500 whitespace-nowrap">Medicine</th>
-                                    <th scope="col" class="px-6 py-3 text-xs font-bold uppercase tracking-wider text-slate-500 whitespace-nowrap">What it contains</th>
-                                    <th scope="col" class="px-6 py-3 text-xs font-bold uppercase tracking-wider text-slate-500 whitespace-nowrap">Strength</th>
-                                    <th scope="col" class="px-6 py-3 text-xs font-bold uppercase tracking-wider text-slate-500 whitespace-nowrap">How often</th>
-                                    <th scope="col" class="px-6 py-3 text-xs font-bold uppercase tracking-wider text-slate-500 whitespace-nowrap">How long</th>
-                                    <th scope="col" class="px-6 py-3 text-xs font-bold uppercase tracking-wider text-slate-500">Note</th>
+                                <tr class="border-b border-slate-200 bg-slate-50/40">
+                                    <th scope="col" class="px-4 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-600 whitespace-nowrap">Medicine</th>
+                                    <th scope="col" class="px-4 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-600 whitespace-nowrap">What it contains</th>
+                                    <th scope="col" class="px-4 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-600 whitespace-nowrap">Strength</th>
+                                    <th scope="col" class="px-4 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-600 whitespace-nowrap">How often</th>
+                                    <th scope="col" class="px-4 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-600 whitespace-nowrap">How long</th>
+                                    <th scope="col" class="px-4 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-600">Note</th>
                                 </tr>
                             </thead>
                             <tbody class="divide-y divide-slate-100" data-med-table-body>
                                 {% if analysis.medications %}
                                 {% for med in analysis.medications %}
                                 <tr class="med-sync-row hover:bg-slate-50/60 transition-colors" data-med-index="{{ loop.index0 }}" tabindex="0">
-                                    <td data-label="Medicine" class="px-6 py-4 align-top">
+                                    <td data-label="Medicine" class="px-4 py-3 align-top">
                                         <div class="font-bold text-slate-900 text-sm" data-live-name>{{ med.name }}</div>
                                         <div class="text-[10px] uppercase tracking-wide font-semibold text-slate-500 mt-0.5" data-live-type>{{ med.type }}</div>
                                         <div data-live-ocr-source>
@@ -229,15 +234,15 @@
                                         <div class="text-[10px] text-slate-500 mt-0.5">{{ med.category }}</div>
                                         {% endif %}
                                     </td>
-                                    <td data-label="What it contains" class="px-6 py-4 align-top text-sm text-slate-600 max-w-[180px]" data-live-composition>
+                                    <td data-label="What it contains" class="px-4 py-3 align-top text-sm text-slate-600 max-w-[160px]" data-live-composition>
                                         {{ med.composition or '—' }}
                                     </td>
-                                    <td data-label="Strength" class="px-6 py-4 align-top whitespace-nowrap">
+                                    <td data-label="Strength" class="px-4 py-3 align-top whitespace-nowrap">
                                         <span class="inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs font-bold" data-live-dosage>
                                             {{ med.dosage or 'N/A' }}
                                         </span>
                                     </td>
-                                    <td data-label="How often" class="px-6 py-4 align-top text-sm font-medium text-slate-800">
+                                    <td data-label="How often" class="px-4 py-3 align-top text-sm font-medium text-slate-800">
                                         <div>
                                             <div data-live-frequency>{{ med.frequency or 'N/A' }}</div>
                                             <div data-live-sig>
@@ -257,7 +262,7 @@
                                             </div>
                                         </div>
                                     </td>
-                                    <td data-label="How long" class="px-6 py-4 align-top text-sm font-medium text-slate-800 whitespace-nowrap">
+                                    <td data-label="How long" class="px-4 py-3 align-top text-sm font-medium text-slate-800 whitespace-nowrap">
                                         <div>
                                             <div data-live-duration>{{ med.duration or 'N/A' }}</div>
                                             <div data-live-units>
@@ -271,7 +276,7 @@
                                             </div>
                                         </div>
                                     </td>
-                                    <td class="px-6 py-4 align-top text-xs text-slate-500 leading-relaxed max-w-[220px]" data-live-insight>{{ med.insight or '—' }}</td>
+                                    <td data-label="Note" class="px-4 py-3 align-top text-xs text-slate-600 leading-relaxed max-w-[200px]" data-live-insight>{{ med.insight or '—' }}</td>
                                 </tr>
                                 {% endfor %}
                                 {% else %}
@@ -338,11 +343,11 @@
                             </div>
                             {% endif %}
                             {% if med.side_effects %}
-                            <div class="rounded-xl bg-amber-50 border border-amber-100 p-4">
-                                <p class="text-[10px] uppercase font-bold text-amber-600 tracking-wider mb-2">Side Effects</p>
+                            <div class="rounded-xl bg-amber-50 border border-amber-200 p-4">
+                                <p class="text-[10px] uppercase font-bold text-amber-800 tracking-wider mb-2">Side Effects</p>
                                 <div class="flex flex-wrap gap-1.5">
                                     {% for item in med.side_effects[:8] %}
-                                    <span class="rounded-full border border-amber-200 bg-white px-2.5 py-1 text-xs font-semibold text-amber-700">{{ item }}</span>
+                                    <span class="rounded-full border border-amber-300 bg-white px-2.5 py-1 text-xs font-semibold text-amber-900">{{ item }}</span>
                                     {% endfor %}
                                 </div>
                             </div>
@@ -587,6 +592,10 @@
             }
             if (window.SimpliScribeUI && typeof window.SimpliScribeUI.syncWithheldVlmPanel === 'function' && Array.isArray(payload.suppressed_vlm_ungrounded)) {
               window.SimpliScribeUI.syncWithheldVlmPanel(payload.suppressed_vlm_ungrounded);
+            }
+            const nextStatus = payload.review_status || button.dataset.reviewStatus;
+            if ((nextStatus === 'confirmed' || nextStatus === 'corrected') && window.SimpliScribeUI && typeof window.SimpliScribeUI.unlockPatientScheduleButton === 'function') {
+              window.SimpliScribeUI.unlockPatientScheduleButton();
             }
             message.className = 'mt-3 text-xs font-semibold text-teal-800';
             message.textContent = `Review saved: ${payload.review_status}.`;

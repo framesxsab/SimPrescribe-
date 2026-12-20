@@ -4,25 +4,67 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Prescription processing | {{ app_name }}</title>
-  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml"/>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet"/>
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" rel="stylesheet"/>
+  <script id="tailwind-config">
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          colors: {
+            "primary": "#0f766e",
+          },
+          fontFamily: {
+            "display": ["Inter", "sans-serif"]
+          },
+        },
+      },
+    }
+  </script>
+  <link rel="stylesheet" href="/static/workspace.css"/>
 </head>
-<body class="bg-slate-50 text-slate-900">
+<body class="min-h-screen bg-slate-50 text-slate-900">
   {% set current = 'details' %}
+  {% set nav_max_width = 'max-w-7xl' %}
   {% include "partials/nav.html" %}
-  <main class="mx-auto max-w-2xl px-6 py-16">
-    <section class="rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
-      <h1 class="text-2xl font-bold">{{ 'We need another look at this prescription' if analysis.prescription_state == 'processing_failed' else 'Getting your prescription ready' }}</h1>
-      {% if analysis.prescription_state == 'processing_failed' %}
-        <p class="mt-4 text-slate-700">{{ 'We could not keep the uploaded file. Please upload it again.' if analysis.error_code == 'STORAGE_FAILED' else 'Your saved progress is still here. You can try this step again.' if analysis.raw_text else 'Your uploaded file is saved. You can try reading it again.' }}</p>
-        {% if analysis.error_code == 'STORAGE_FAILED' %}<a href="/" class="mt-6 inline-block rounded-lg bg-teal-700 px-5 py-3 font-semibold text-white">Upload again</a>{% else %}<button id="retry" class="mt-6 rounded-lg bg-teal-700 px-5 py-3 font-semibold text-white">{{ 'Try again' if analysis.raw_text else 'Try reading again' }}</button>{% endif %}
-      {% else %}
-        <p class="mt-4 text-slate-700" aria-live="polite" aria-atomic="true">We’re preparing a medicine list. <span id="stage">{{ {'upload_saved': 'Saving your prescription', 'ocr_initializing': 'Starting the review', 'ocr': 'Reading the prescription', 'structuring': 'Organizing the medicine details'}.get(analysis.processing_stage, 'Getting your review ready') }}</span>.</p>
-        <p class="mt-2 text-sm text-slate-500">This page remembers your progress. Refreshing it will not start another review.</p>
-      {% endif %}
-      <p id="message" class="mt-4 text-sm" role="status"></p>
-      <p class="mt-8 text-xs text-slate-500">This is a review aid for an existing prescription, not a diagnosis or prescribing service.</p>
+  <main id="main-content" class="mx-auto max-w-2xl px-4 sm:px-6 py-12 sm:py-16">
+    <section class="rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
+      <div class="flex items-start gap-4">
+        {% if analysis.prescription_state == 'processing_failed' %}
+        <div class="w-11 h-11 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-800 shrink-0" aria-hidden="true">
+          <span class="material-symbols-outlined text-2xl">error_outline</span>
+        </div>
+        {% else %}
+        <div class="w-11 h-11 rounded-xl bg-teal-50 border border-teal-200 flex items-center justify-center text-primary shrink-0" aria-hidden="true">
+          <span class="h-5 w-5 rounded-full border-2 border-primary border-t-transparent animate-spin"></span>
+        </div>
+        {% endif %}
+        <div class="min-w-0 flex-1">
+          <p class="text-[11px] font-semibold uppercase tracking-[0.14em] text-primary mb-1">Prescription review</p>
+          <h1 class="text-2xl font-bold tracking-tight text-slate-900">{{ 'We need another look at this prescription' if analysis.prescription_state == 'processing_failed' else 'Getting your prescription ready' }}</h1>
+          {% if analysis.prescription_state == 'processing_failed' %}
+            <p class="mt-3 text-sm leading-6 text-slate-700">{{ 'We could not keep the uploaded file. Please upload it again.' if analysis.error_code == 'STORAGE_FAILED' else 'Your saved progress is still here. You can try this step again.' if analysis.raw_text else 'Your uploaded file is saved. You can try reading it again.' }}</p>
+            <div class="mt-6 flex flex-wrap gap-2">
+              {% if analysis.error_code == 'STORAGE_FAILED' %}
+              <a href="/" class="action-btn action-btn-primary">Upload again</a>
+              {% else %}
+              <button id="retry" type="button" class="action-btn action-btn-primary">{{ 'Try again' if analysis.raw_text else 'Try reading again' }}</button>
+              {% endif %}
+              <a href="/history" class="action-btn action-btn-secondary">View history</a>
+            </div>
+          {% else %}
+            <p class="mt-3 text-sm leading-6 text-slate-700" aria-live="polite" aria-atomic="true">We’re preparing a medicine list. <span id="stage" class="font-semibold text-slate-900">{{ {'upload_saved': 'Saving your prescription', 'ocr_initializing': 'Starting the review', 'ocr': 'Reading the prescription', 'structuring': 'Organizing the medicine details'}.get(analysis.processing_stage, 'Getting your review ready') }}</span>.</p>
+            <p class="mt-2 text-xs text-slate-600">This page remembers your progress. Refreshing it will not start another review.</p>
+          {% endif %}
+          <p id="message" class="mt-4 text-xs font-medium text-slate-700" role="status"></p>
+        </div>
+      </div>
+      <p class="mt-8 pt-5 border-t border-slate-100 text-xs text-slate-600">This is a review aid for an existing prescription, not a diagnosis or prescribing service.</p>
     </section>
   </main>
+  <script src="/static/workspace.js"></script>
   <script>
     const analysisId = {{ analysis.id|tojson }};
     const initialState = {{ analysis.prescription_state|tojson }};

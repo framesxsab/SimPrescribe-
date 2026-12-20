@@ -8,26 +8,39 @@
     <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet"/>
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
+    <script id="tailwind-config">
+        tailwind.config = {
+            darkMode: "class",
+            theme: {
+                extend: {
+                    colors: {
+                        "primary": "#0f766e",
+                    },
+                    fontFamily: {
+                        "display": ["Inter", "sans-serif"]
+                    },
+                },
+            },
+        }
+    </script>
     <link rel="stylesheet" href="/static/workspace.css"/>
-    <style>
-        body { font-family: 'Inter', sans-serif; }
-    </style>
 </head>
 <body class="min-h-screen bg-slate-50 text-slate-900">
     {% set current = 'history' %}
+    {% set nav_max_width = 'max-w-7xl' %}
     {% include "partials/nav.html" %}
-    <main id="main-content" class="max-w-6xl mx-auto px-6 py-10">
-        <div class="flex items-end justify-between gap-4 mb-8">
+    <main id="main-content" class="max-w-7xl mx-auto px-4 sm:px-6 py-8">
+        <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
             <div>
-                <p class="text-sm uppercase tracking-[0.12em] text-slate-500 font-semibold">Your prescriptions</p>
-                <h1 class="text-3xl font-extrabold tracking-tight">Prescription history</h1>
+                <p class="text-xs uppercase tracking-[0.14em] text-primary font-semibold">Your prescriptions</p>
+                <h1 class="mt-1 text-3xl font-bold tracking-tight text-slate-900">Prescription history</h1>
             </div>
-            <div class="flex items-center gap-2">
-                <a href="/api/audit/export?format=csv" download class="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:border-slate-400 transition-colors shadow-sm">
-                    <span class="material-symbols-outlined text-base">download</span>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+                <a href="/api/audit/export?format=csv" download class="action-btn action-btn-secondary">
+                    <span class="material-symbols-outlined text-base" aria-hidden="true">download</span>
                     Export Audit Log (CSV)
                 </a>
-                <a href="/" class="inline-flex items-center rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 transition-colors">Upload prescription</a>
+                <a href="/" class="action-btn action-btn-primary">Upload prescription</a>
             </div>
         </div>
 
@@ -52,45 +65,50 @@
         <div class="grid gap-5" id="history-list">
             {% for analysis in analyses %}
             {% set review_status = analysis.review_status or 'needs_review' %}
-            <article class="history-item rounded-2xl border border-slate-200 bg-white p-6 shadow-sm hover:border-slate-300 transition-colors" data-review-status="{{ review_status }}">
-                <div class="flex flex-col gap-5">
-                    <div class="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
-                        <div>
+            <article class="history-item rounded-xl border border-slate-200 bg-white p-5 sm:p-6 shadow-sm hover:border-slate-300 transition-colors" data-review-status="{{ review_status }}">
+                <div class="flex flex-col gap-4">
+                    <div class="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+                        <div class="min-w-0 flex-1">
                             <p class="text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">{{ analysis.created_at|patient_datetime }}</p>
-                            <h2 class="mt-1 text-xl font-bold text-slate-900">{{ analysis.filename or 'Prescription' }}</h2>
-                            <p class="mt-2 text-sm text-slate-600">
-                                {{ analysis.medications|length }} medication{% if analysis.medications|length != 1 %}s{% endif %} found
-                            </p>
-                        </div>
-                        <div class="flex flex-wrap items-center gap-2">
-                            {% if review_status == 'confirmed' %}
-                            <span class="rounded-full bg-emerald-50 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-emerald-700">Confirmed</span>
-                            {% elif review_status == 'corrected' %}
-                            <span class="rounded-full bg-teal-50 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-teal-700">Corrected</span>
-                            {% elif review_status == 'rejected' %}
-                            <span class="rounded-full bg-rose-50 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-rose-700">Rejected</span>
-                            {% else %}
-                            <span class="rounded-full bg-amber-50 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-amber-800">Needs review</span>
-                            {% endif %}
-                            <span class="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-slate-700">{{ analysis.medications|length }} medicines</span>
-                            <span class="rounded-full bg-emerald-50 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-emerald-700">
-                                {% set ns = namespace(sources=[]) %}
-                                {% for med in analysis.medications %}
-                                    {% for source in med.source_datasets or [] %}
-                                        {% if source not in ns.sources %}
-                                            {% set ns.sources = ns.sources + [source] %}
-                                        {% endif %}
+                            <h2 class="mt-1 text-xl font-bold tracking-tight text-slate-900 break-words">{{ analysis.filename or 'Prescription' }}</h2>
+                            <div class="mt-2 flex flex-wrap items-center gap-1.5">
+                                {% if review_status == 'confirmed' %}
+                                <span class="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">Confirmed</span>
+                                {% elif review_status == 'corrected' %}
+                                <span class="rounded-full bg-teal-50 border border-teal-200 px-2.5 py-0.5 text-[11px] font-semibold text-teal-800">Corrected</span>
+                                {% elif review_status == 'rejected' %}
+                                <span class="rounded-full bg-rose-50 border border-rose-200 px-2.5 py-0.5 text-[11px] font-semibold text-rose-800">Rejected</span>
+                                {% else %}
+                                <span class="rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">Needs review</span>
+                                {% endif %}
+                                <span class="rounded-full bg-slate-100 border border-slate-200 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700">{{ analysis.medications|length }} medicine{% if analysis.medications|length != 1 %}s{% endif %}</span>
+                                <span class="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                                    {% set ns = namespace(sources=[]) %}
+                                    {% for med in analysis.medications %}
+                                        {% for source in med.source_datasets or [] %}
+                                            {% if source not in ns.sources %}
+                                                {% set ns.sources = ns.sources + [source] %}
+                                            {% endif %}
+                                        {% endfor %}
                                     {% endfor %}
-                                {% endfor %}
-                                {{ ns.sources|length }} data source{% if ns.sources|length != 1 %}s{% endif %}
-                            </span>
-                            {% if analysis.pipeline and analysis.pipeline.degraded %}
-                            <span class="rounded-full bg-amber-50 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-amber-800">Degraded</span>
+                                    {{ ns.sources|length }} data source{% if ns.sources|length != 1 %}s{% endif %}
+                                </span>
+                                {% if analysis.pipeline and analysis.pipeline.degraded %}
+                                <span class="rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">Degraded</span>
+                                {% endif %}
+                                {% if analysis.pipeline and analysis.pipeline.used_provider %}
+                                <span class="rounded-full bg-slate-100 border border-slate-200 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700">{{ analysis.pipeline.used_provider }}</span>
+                                {% endif %}
+                            </div>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2 shrink-0">
+                            {% if analysis.prescription_state in ('review_required', 'confirmed') %}
+                            <a href="/api/analyses/{{ analysis.id }}/report.pdf" class="action-btn action-btn-secondary">
+                                <span class="material-symbols-outlined text-base" aria-hidden="true">download</span>
+                                PDF
+                            </a>
                             {% endif %}
-                            {% if analysis.pipeline and analysis.pipeline.used_provider %}
-                            <span class="rounded-full bg-slate-100 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-slate-700">{{ analysis.pipeline.used_provider }}</span>
-                            {% endif %}
-                            <a href="/details/{{ analysis.id }}" class="inline-flex items-center justify-center rounded-xl border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-800 hover:border-slate-900 hover:text-slate-900">
+                            <a href="/details/{{ analysis.id }}" class="action-btn action-btn-secondary">
                                 Open review
                             </a>
                         </div>
